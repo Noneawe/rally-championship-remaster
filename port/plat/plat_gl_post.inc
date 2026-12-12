@@ -193,13 +193,28 @@ static plgl_uint pp_target(plgl_uint *tex, int w, int h)
     return fbo;
 }
 
+/* the targets go with the frame (a new game size builds them again); the
+ * programs stay */
+static void post_free(void)
+{
+    int k;
+    if (g_post_ok != 1 || !glf.DeleteFramebuffers) { g_post_ok = -1; return; }
+    for (k = 0; k < 2; k++) {
+        glf.DeleteFramebuffers(1, &g_post_fbo[k]);
+        gl.DeleteTextures(1, &g_post_tex[k]);
+    }
+    glf.DeleteFramebuffers(1, &g_ao_fbo);
+    gl.DeleteTextures(1, &g_ao_tex);
+    g_post_ok = -1;
+}
+
 /* the passes' targets and programs, once, at the frame's size */
 static int post_build(void)
 {
     int k, hw = g_post_w / 2, hh = g_post_h / 2;
     if (!g_fbo_dtex || hw < 1 || hh < 1) return 0;
     for (k = 0; k < PP__COUNT; k++)
-        if (!(g_pp[k] = pp_link(k))) return 0;
+        if (!g_pp[k] && !(g_pp[k] = pp_link(k))) return 0;
     for (k = 0; k < 2; k++) g_post_fbo[k] = pp_target(&g_post_tex[k], hw, hh);
     g_ao_fbo = pp_target(&g_ao_tex, hw, hh);
     glf.BindFramebuffer(GL_FRAMEBUFFER, g_fbo);

@@ -206,6 +206,12 @@ struct plgl_fbo {
                                                     plgl_enum, plgl_uint);
     plgl_boolean (PLAT_GLAPI *IsEnabled)(plgl_enum);
     void      (PLAT_GLAPI *DisableVertexAttribArray)(plgl_uint);
+    /* the remaster's, optional (NULL: no rebuild / no scaled copy) */
+    void      (PLAT_GLAPI *DeleteFramebuffers)(plgl_sizei, const plgl_uint *);
+    void      (PLAT_GLAPI *DeleteRenderbuffers)(plgl_sizei, const plgl_uint *);
+    void      (PLAT_GLAPI *BlitFramebuffer)(plgl_int, plgl_int, plgl_int, plgl_int,
+                                            plgl_int, plgl_int, plgl_int, plgl_int,
+                                            unsigned, plgl_enum);
 };
 
 static struct plgl_fbo glf;
@@ -424,10 +430,43 @@ static const char *BLIT_FS_SRC =
 "precision mediump float;\n"
 "#endif\n"
 "uniform sampler2D u_src;\n"
+"uniform float u_mode;\n"      /* 0 one tap, 1 box (scaled down), 2 FXAA */
+"uniform vec4 u_texel;\n"      /* 1/w, 1/h of the frame; frame px per window px */
 "varying vec2 v_buv;\n"
+"float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
+"vec3 box(vec2 uv)\n"
+"{\n"
+"    vec2 o = u_texel.xy * u_texel.z * 0.25;\n"
+"    return 0.25 * (texture2D(u_src, uv + vec2(-o.x, -o.y)).rgb +\n"
+"                   texture2D(u_src, uv + vec2( o.x, -o.y)).rgb +\n"
+"                   texture2D(u_src, uv + vec2(-o.x,  o.y)).rgb +\n"
+"                   texture2D(u_src, uv + vec2( o.x,  o.y)).rgb);\n"
+"}\n"
 "void main()\n"
 "{\n"
-"    gl_FragColor = texture2D(u_src, v_buv);\n"
+"    if (u_mode < 0.5) { gl_FragColor = texture2D(u_src, v_buv); return; }\n"
+"    if (u_mode < 1.5) { gl_FragColor = vec4(box(v_buv), 1.0); return; }\n"
+"    /* FXAA, after Lottes' 3.11 console form, in the frame's texels */\n"
+"    vec2 t = u_texel.xy * max(u_texel.z, 1.0);\n"
+"    vec3 cM = box(v_buv);\n"
+"    float lNW = luma(texture2D(u_src, v_buv + vec2(-1.0, -1.0) * t).rgb);\n"
+"    float lNE = luma(texture2D(u_src, v_buv + vec2( 1.0, -1.0) * t).rgb);\n"
+"    float lSW = luma(texture2D(u_src, v_buv + vec2(-1.0,  1.0) * t).rgb);\n"
+"    float lSE = luma(texture2D(u_src, v_buv + vec2( 1.0,  1.0) * t).rgb);\n"
+"    float lM = luma(cM);\n"
+"    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));\n"
+"    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));\n"
+"    if (lMax - lMin < max(0.0312, lMax * 0.125)) { gl_FragColor = vec4(cM, 1.0); return; }\n"
+"    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));\n"
+"    float red = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);\n"
+"    float rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + red);\n"
+"    dir = clamp(dir * rcp, vec2(-8.0), vec2(8.0)) * t;\n"
+"    vec3 a = 0.5 * (texture2D(u_src, v_buv + dir * (1.0/3.0 - 0.5)).rgb +\n"
+"                    texture2D(u_src, v_buv + dir * (2.0/3.0 - 0.5)).rgb);\n"
+"    vec3 b = a * 0.5 + 0.25 * (texture2D(u_src, v_buv - dir * 0.5).rgb +\n"
+"                               texture2D(u_src, v_buv + dir * 0.5).rgb);\n"
+"    float lB = luma(b);\n"
+"    gl_FragColor = vec4((lB < lMin || lB > lMax) ? a : b, 1.0);\n"
 "}\n";
 
 /* ---- 2. state ---------------------------------------------------------- */
@@ -547,6 +586,10 @@ static int       g_x_ssaa, g_x_fxaa, g_x_post;
 static plgl_uint g_fbo_dtex;
 static int       g_post_w, g_post_h;
 static int       extras_want_fbo(void);
+static int       g_ss = 1;              /* the frame's scale over the game's */
+static plgl_int  u_blit_mode = -1, u_blit_texel = -1;
+static void      post_free(void);
+#define SS() (g_fbo_on ? g_ss : 1)
 static plgl_int  u_blit_src;
 
 /* plat_sdl2.c's: the window's drawable size, 0 x 0 without one. */
@@ -825,12 +868,16 @@ static int fbo_build(int w, int h)
     GETF(FramebufferRenderbuffer);      /* IsEnabled: no longer used, */
     GETF(DisableVertexAttribArray);
 #undef GETF
+    *(void **)&glf.DeleteFramebuffers  = SDL_GL_GetProcAddress("glDeleteFramebuffers");
+    *(void **)&glf.DeleteRenderbuffers = SDL_GL_GetProcAddress("glDeleteRenderbuffers");
+    *(void **)&glf.BlitFramebuffer     = SDL_GL_GetProcAddress("glBlitFramebuffer");
     if (missing) {
         plat_log("GFX: no off-screen frame - the picture is not scaled to "
                  "the window\n");
         return 0;
     }
 
+    if (g_blit_prog) goto have_blit;      /* a rebuild: the program stays */
     vs = compile(GL_VERTEX_SHADER, BLIT_VS_SRC, "letterbox vertex");
     fs = vs ? compile(GL_FRAGMENT_SHADER, BLIT_FS_SRC, "letterbox fragment") : 0;
     if (!fs) {
@@ -857,6 +904,8 @@ static int fbo_build(int w, int h)
     gl.UseProgram(g_blit_prog);
     u_blit_src = gl.GetUniformLocation(g_blit_prog, "u_src");
     gl.Uniform1i(u_blit_src, 0);
+    u_blit_mode  = gl.GetUniformLocation(g_blit_prog, "u_mode");
+    u_blit_texel = gl.GetUniformLocation(g_blit_prog, "u_texel");
     gl.UseProgram(g_progs[g_cur]);
 
     gl.GenBuffers(1, &g_blit_vbo);
@@ -864,6 +913,11 @@ static int fbo_build(int w, int h)
     gl.BufferData(GL_ARRAY_BUFFER, (plgl_sizeiptr)sizeof quad, quad,
                   GL_STATIC_DRAW);
     gl.BindBuffer(GL_ARRAY_BUFFER, g_vbo);
+have_blit:
+    /* the remaster's supersampling: the frame is ssaa times the game's */
+    g_ss = g_x_ssaa > 1 ? g_x_ssaa : 1;
+    w *= g_ss;
+    h *= g_ss;
 
     /* Colour: RGBA8, linear (it is scaled), clamped, no mipmaps - the
      * three things GLES2 requires of a texture whose size is not a power
@@ -951,6 +1005,21 @@ static void fbo_select(int dw, int dh)
     plat_video_get_mode(&w, &h, NULL);
     want = dw > 0 && dh > 0 && (dw != w || dh != h || plat_touch_view(NULL, NULL, NULL)
                                 || extras_want_fbo());
+    /* the game's size changed (its resolution menu): build it again */
+    if (g_fbo_ok && (w * g_ss != g_post_w || h * g_ss != g_post_h)
+        && glf.DeleteFramebuffers && glf.DeleteRenderbuffers) {
+        glf.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        glf.DeleteFramebuffers(1, &g_fbo);
+        glf.DeleteRenderbuffers(1, &g_fbo_depth);
+        gl.DeleteTextures(1, &g_fbo_tex);
+        if (g_fbo_dtex) gl.DeleteTextures(1, &g_fbo_dtex);
+        g_fbo = g_fbo_depth = g_fbo_tex = g_fbo_dtex = 0;
+        post_free();
+        g_fbo_ok = 0;
+        g_fbo_tried = 0;
+        plat_log("GFX: the game's size is now %dx%d - the off-screen frame "
+                 "is built again\n", w, h);
+    }
     if (want && !g_fbo_tried) {
         g_fbo_tried = 1;
         g_fbo_ok = fbo_build(w, h);
@@ -959,7 +1028,7 @@ static void fbo_select(int dw, int dh)
     if (g_fbo_ok) {
         glf.BindFramebuffer(GL_FRAMEBUFFER, g_fbo_on ? g_fbo : 0);
     }
-    gl.Viewport(0, 0, w, h);
+    gl.Viewport(0, 0, w * SS(), h * SS());
 }
 
 /* Everything below calls this first. Bring-up is lazy because the GL context
@@ -1259,6 +1328,14 @@ void plat_gl_present_begin(int dw, int dh)
     gl.Viewport((dw - rw) / 2, (dh - rh) / 2, rw, rh);
     gl.UseProgram(g_blit_prog);
     gl.BindTexture(GL_TEXTURE_2D, g_fbo_tex);
+    {   /* the remaster's: a scaled-down frame takes a box of taps, and FXAA
+         * runs here, on the way to the window */
+        float ratio = (float)g_post_w / (float)rw;
+        int mode = g_x_fxaa ? 2 : ratio > 1.01f ? 1 : 0;
+        gl.Uniform1f(u_blit_mode, (plgl_float)mode);
+        gl.Uniform4f(u_blit_texel, 1.0f / (float)g_post_w,
+                     1.0f / (float)g_post_h, ratio, 0.0f);
+    }
     gl.BindBuffer(GL_ARRAY_BUFFER, g_blit_vbo);
     glf.DisableVertexAttribArray(ATTR_DIFFUSE);
     glf.DisableVertexAttribArray(ATTR_SPECULAR);
@@ -1809,7 +1886,7 @@ int plat_gfx_read_pixel(int x, int y, unsigned char rgba[4])
     {
         int w = 0, h = 0;
         plat_video_get_mode(&w, &h, NULL);
-        readpixels(x, (h > 0 ? h - 1 - y : y), 1, 1, GL_RGBA,
+        readpixels(x * SS(), (h > 0 ? h - 1 - y : y) * SS(), 1, 1, GL_RGBA,
                    GL_UNSIGNED_BYTE, rgba);
     }
     return 1;
@@ -1890,7 +1967,7 @@ int plat_gfx_inset(int x, int y, int w, int h)
     }
     plat_video_get_mode(&sw, &sh, NULL);
     cap_set(GL_SCISSOR_TEST, 1);
-    gl.Scissor(x, sh - (y + h), w, h);
+    gl.Scissor(x * SS(), (sh - (y + h)) * SS(), w * SS(), h * SS());
     gl.ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     gl.DepthMask(1);
     gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -1916,7 +1993,7 @@ int plat_gfx_pillar(int x, int w)
         x = 0;
         w = fw;
     }
-    gl.Viewport(x, 0, w, fh);
+    gl.Viewport(x * SS(), 0, w * SS(), fh * SS());
     uni_set(U_VIEWPORT, (plgl_float)w, (plgl_float)fh, 0.0f, 0.0f);
     return 1;
 }
@@ -1993,6 +2070,27 @@ int plat_gfx_read_frame(unsigned char *rgba, int w, int h)
     if (!readpixels) {
         return 0;
     }
+    if (SS() > 1) {
+        /* the supersampled frame, averaged back to the game's size */
+        int s = SS(), x, y, i, j, k;
+        unsigned char *big = (unsigned char *)malloc((size_t)w * s * h * s * 4u);
+        if (!big) return 0;
+        readpixels(0, 0, w * s, h * s, GL_RGBA, GL_UNSIGNED_BYTE, big);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
+                for (k = 0; k < 4; k++) {
+                    unsigned sum = 0;
+                    for (j = 0; j < s; j++)
+                        for (i = 0; i < s; i++)
+                            sum += big[(((size_t)(y * s + j) * (size_t)(w * s))
+                                        + (size_t)(x * s + i)) * 4u + (size_t)k];
+                    rgba[((size_t)y * (size_t)w + (size_t)x) * 4u + (size_t)k] =
+                        (unsigned char)((sum + (unsigned)(s * s) / 2u)
+                                        / (unsigned)(s * s));
+                }
+        free(big);
+        return 1;
+    }
     readpixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     return 1;
 }
@@ -2065,6 +2163,21 @@ int plat_gfx_frame_copy(plat_tex t, int w, int h)
     if ((unsigned)h > g_tex_h[t]) h = (int)g_tex_h[t];
     if (!g_copysub) {
         return 0;
+    }
+    if (SS() > 1 && glf.BlitFramebuffer && glf.DeleteFramebuffers) {
+        /* the supersampled frame, scaled down into the texture */
+        plgl_uint tmp = 0;
+        int s = SS();
+        glf.GenFramebuffers(1, &tmp);
+        glf.BindFramebuffer(0x8CA9 /* DRAW_FRAMEBUFFER */, tmp);
+        glf.FramebufferTexture2D(0x8CA9, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                 g_tex_name[t], 0);
+        glf.BindFramebuffer(0x8CA8 /* READ_FRAMEBUFFER */, g_fbo);
+        glf.BlitFramebuffer(0, 0, w * s, h * s, 0, 0, w, h,
+                            GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        glf.BindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+        glf.DeleteFramebuffers(1, &tmp);
+        return 1;
     }
     gl.ActiveTexture(GL_TEXTURE0);
     gl.BindTexture(GL_TEXTURE_2D, g_tex_name[t]);
