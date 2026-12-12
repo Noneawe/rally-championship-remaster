@@ -525,10 +525,11 @@ int  plat_pad_has_trigger_rumble(void);
 
 /* ---- the remaster's picture extras (plat_gl_post.inc) -----------------
  * plat_gfx_extras: once, before the first frame.  ssaa 1..3 draws the frame
- * that many times larger and scales it down; fxaa smooths the result; post
+ * that many times larger and scales it down; msaa 2..8 multisamples the 3D
+ * scene (resolved before the post passes); fxaa smooths the result; post
  * enables plat_gfx_post.  Off (1, 0, 0) is the picture as it always was.
  * Desktop GL only: other backends ignore them. */
-void plat_gfx_extras(int ssaa, int fxaa, int post);
+void plat_gfx_extras(int ssaa, int msaa, int fxaa, int post);
 
 /* Called after the 3D scene, before the HUD.  Depths are window depths,
  * 0..1, which the engine makes linear: depth * depth_world = distance. */

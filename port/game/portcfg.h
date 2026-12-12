@@ -13,12 +13,13 @@ typedef struct portcfg {
     int view_radius;            /* draw radius in cells, 0 = the level's, ..48 */
     int far_blur;               /* blur beyond the original's radius, 0..100 */
     int ssaa;                   /* supersampling factor, 1..3                */
+    int msaa;                   /* multisampling, 0/1 off, 2..8 samples      */
     int fxaa;                   /* FXAA on the output, 0 / 1                 */
     int ssao;                   /* ambient occlusion, 0 / 1                  */
     int ssao_strength;          /* its strength, 0..100                      */
 } portcfg;
 
-#define PORTCFG_RADIUS_MAX 48
+#define PORTCFG_RADIUS_MAX 224
 
 void portcfg_defaults(portcfg *c);
 /* Unknown keys and a missing file leave the defaults; 0 read, -1 none. */

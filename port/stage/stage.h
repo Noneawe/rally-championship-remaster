@@ -91,7 +91,7 @@
  * R 48 (about 1.5 km).  R <= 15 keeps the original's 32 x 32, cell for cell,
  * so the original's radii draw exactly what they did. */
 #define STAGE_RADIUS_ORIG_MAX 15
-#define STAGE_RADIUS_MAX  48
+#define STAGE_RADIUS_MAX  224   /* the whole of the widest stage (LEVEL73, 208 cells) */
 #define STAGE_GRID_STRIDE_MAX (2 * STAGE_RADIUS_MAX + 1)
 #define STAGE_GRID_CAP    (STAGE_GRID_STRIDE_MAX * STAGE_GRID_STRIDE_MAX)
 /* the stride a radius's grid has: 0x20 for the original's, 2R+1 past them */
@@ -137,7 +137,7 @@ typedef struct {
  * and nothing references 0x00983b30, so 4,096 is the extent the layout
  * implies rather than one the code asserts.  THE PORT CLAMPS; the original
  * would have walked into whatever follows. */
-#define STAGE_LIST_MAX 32768   /* the remaster's: 4,096 overflows past R 15 */
+#define STAGE_LIST_MAX 131072  /* the remaster's: 4,096 overflows past R 15 */
 
 typedef struct {
     uint32_t key;
@@ -366,6 +366,11 @@ typedef struct {
     float    near_z;            /* [0x0057b09c] = 4096.0f = 0.0625 world     */
 
     int32_t  radius;            /* [0x005bd538], clamped to 1..15            */
+
+    /* The remaster's, for a radius past the original's: a whole cell outside
+     * the view's horizontal wedge (with a margin) is not walked at all.
+     * 0 = the original walk, every cell in the grid. */
+    int      cell_cull;
 
     /* [0x005f453c].  FUN_00452c90 rejects a polygon whose flags word
      * (pols+0x02) has any of these bits set - a per-frame draw mask.  Which

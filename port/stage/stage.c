@@ -2086,15 +2086,35 @@ void stage_draw(stage *s, const stage_view *v, stage_stats *st)
      * fill value.  Note the comparison is UNSIGNED and against the fill
      * itself, so every index below 0x0fffffff is taken. */
     last = s->cdat.nzube - 1;
-    for (i = 0; i < s->grid_stride * s->grid_stride; i++) {
-        int32_t zi = s->grid[i];
-        if (zi == last) {
-            last = -1;                 /* `MOV EBP,0xffffffff` at 0x00452a8c */
+    {
+        /* the remaster's cell cull: the view's forward and right directions
+         * flattened onto the ground, the cell's centre against the wedge */
+        float fx = v->m[2], fz = v->m[10], rx = v->m[0], rz = v->m[8];
+        float fl = sqrtf(fx * fx + fz * fz), rl = sqrtf(rx * rx + rz * rz);
+        float ex = (float)v->eye_x / 65536.0f, ez = (float)v->eye_z / 65536.0f;
+        float t = v->focal > 0.0f ? v->centre_x / v->focal : 1.0f;
+        const float M = 64.0f;          /* half a cell's diagonal, and slack */
+        int cull = v->cell_cull && fl > 0.2f && rl > 0.2f;
+        if (t < 1.0f) t = 1.0f;
+        if (cull) { fx /= fl; fz /= fl; rx /= rl; rz /= rl; }
+        for (i = 0; i < s->grid_stride * s->grid_stride; i++) {
+            int32_t zi = s->grid[i];
+            if (zi == last) {
+                last = -1;             /* `MOV EBP,0xffffffff` at 0x00452a8c */
+            }
+            if ((uint32_t)zi >= STAGE_GRID_EMPTY) {
+                continue;
+            }
+            if (cull) {
+                float dx = (float)((s->grid_x + i % s->grid_stride) * 32 + 16) - ex;
+                float dz = (float)((s->grid_z + i / s->grid_stride) * 32 + 16) - ez;
+                float fw = dx * fx + dz * fz, sd = fabsf(dx * rx + dz * rz);
+                if (fw < -M || sd > fw * t + M * (1.0f + t)) {
+                    continue;
+                }
+            }
+            walk_cell(s, v, zi, st);
         }
-        if ((uint32_t)zi >= STAGE_GRID_EMPTY) {
-            continue;
-        }
-        walk_cell(s, v, zi, st);
     }
     /* 0x00452ab3.  The LAST zube record is walked whether or not it was
      * visible - which in every shipped payload is the 0xffffffff terminator,

@@ -33,8 +33,9 @@ int main(void)
     CHECK(c.rumble == 70);
     CHECK(c.view_radius == 30);
     CHECK(c.far_blur == 30);
-    CHECK(c.ssaa == 2);
-    CHECK(c.fxaa == 0);
+    CHECK(c.ssaa == 1);
+    CHECK(c.msaa == 4);
+    CHECK(c.fxaa == 1);
     CHECK(c.ssao == 1);
     CHECK(c.ssao_strength == 50);
 
@@ -42,22 +43,26 @@ int main(void)
     write_cfg(dir, "view_radius=999\nssaa=0\nrumble=-5\nfar_blur=300\n"
                    "ssao_strength=101\nfxaa=7\nssao=0\nbogus=3\n");
     CHECK(portcfg_load(&c, dir) == 0);
-    CHECK(c.view_radius == 48);
+    CHECK(c.view_radius == 224);
     CHECK(c.ssaa == 1);
     CHECK(c.rumble == 0);
     CHECK(c.far_blur == 100);
     CHECK(c.ssao_strength == 100);
     CHECK(c.fxaa == 1);
     CHECK(c.ssao == 0);
-    write_cfg(dir, "view_radius=-3\nssaa=9\n");
+    write_cfg(dir, "view_radius=-3\nssaa=9\nmsaa=99\n");
     CHECK(portcfg_load(&c, dir) == 0);
     CHECK(c.view_radius == 0);           /* 0: the level's own radius */
     CHECK(c.ssaa == 3);
+    CHECK(c.msaa == 8);
+    write_cfg(dir, "msaa=-1\n");
+    CHECK(portcfg_load(&c, dir) == 0);
+    CHECK(c.msaa == 0);
 
     /* save then load gives the same values */
     portcfg_defaults(&c);
     c.rumble = 40; c.view_radius = 20; c.far_blur = 10; c.ssaa = 3;
-    c.fxaa = 1; c.ssao = 0; c.ssao_strength = 80; c.hd_textures = 1;
+    c.fxaa = 0; c.msaa = 2; c.ssao = 0; c.ssao_strength = 80; c.hd_textures = 1;
     CHECK(portcfg_save(&c, dir) == 0);
     CHECK(portcfg_load(&d, dir) == 0);
     CHECK(memcmp(&c, &d, sizeof c) == 0);

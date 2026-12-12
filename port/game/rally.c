@@ -186,7 +186,7 @@ typedef struct {
     int         unlock_a8;         /* --unlock-a8: [0x70CC34] = 1    */
     int         hd_textures;       /* --[no-]hd-textures: -1 = rally.cfg's  */
     /* the remaster's extras: -1 = rally.cfg's (portcfg.h) */
-    int         x_rumble, x_view_radius, x_far_blur, x_ssaa, x_fxaa, x_ssao,
+    int         x_rumble, x_view_radius, x_far_blur, x_ssaa, x_msaa, x_fxaa, x_ssao,
                 x_ssao_strength;
     int         classic;           /* --classic: every extra off             */
     int         no_quit_confirm;   /* --no-quit-confirm: the original's quit */
@@ -2743,6 +2743,7 @@ static void render(void)
     camview_main(&v, G.w, G.h, &G.camx.cam, &G.car, &G.camk, NULL, NULL,
                  rep.have_race ? rep.race.snd_view.rot : NULL);
     v.radius = G.radius;
+    v.cell_cull = G.radius > G.radius_level && !getenv("RALLY_NO_CELL_CULL");
     v.fog = &fog;
     if (!G.day_ramp) stage_view_shade_ld(&v, &stg.ld, stg.have_ld);
     stage_lit_all(&v);
@@ -3755,11 +3756,12 @@ static void usage(void)
         "  --hd-textures       HD TEXTURES on for this run (rally.cfg's\n"
         "                      hd_textures=1 keeps it on); --no-hd-textures off\n"
         "  --rumble N          pad rumble 0..100 %% (rally.cfg rumble=, default 70)\n"
-        "  --view-radius R     draw radius in cells, 0 = the level's, up to 48\n"
+        "  --view-radius R     draw radius in cells, 0 = the level's, up to 224\n"
         "                      (rally.cfg view_radius=, default 30; --radius wins)\n"
         "  --far-blur N        blur past the original's distance, 0..100 (30)\n"
-        "  --ssaa N            supersampling 1..3 (rally.cfg ssaa=, default 2)\n"
-        "  --fxaa, --no-fxaa   FXAA on the output (default off)\n"
+        "  --ssaa N            supersampling 1..3 (rally.cfg ssaa=, default 1)\n"
+        "  --msaa N            multisampling 0..8 (rally.cfg msaa=, default 4)\n"
+        "  --fxaa, --no-fxaa   FXAA on the output (default on)\n"
         "  --ssao, --no-ssao   ambient occlusion (default on)\n"
         "  --ssao-strength N   0..100 (default 50)\n"
         "  --classic           every extra above off: the remaster as released\n"
@@ -3852,7 +3854,7 @@ static int parse(int argc, char **argv, options *o)
     else o->assets_given = 1;
     o->fullscreen = -1;
     o->hd_textures = -1;
-    o->x_rumble = o->x_view_radius = o->x_far_blur = o->x_ssaa = -1;
+    o->x_rumble = o->x_view_radius = o->x_far_blur = o->x_ssaa = o->x_msaa = -1;
     o->x_fxaa = o->x_ssao = o->x_ssao_strength = -1;
     o->stage = "LEVEL33";
     o->finish = -1;
@@ -3878,6 +3880,7 @@ static int parse(int argc, char **argv, options *o)
         else if (ARG("--view-radius")) o->x_view_radius = atoi(v);
         else if (ARG("--far-blur")) o->x_far_blur = atoi(v);
         else if (ARG("--ssaa")) o->x_ssaa = atoi(v);
+        else if (ARG("--msaa")) o->x_msaa = atoi(v);
         else if (ARG("--ssao-strength")) o->x_ssao_strength = atoi(v);
         else if (ARG("--image")) o->image = v;
         else if (ARG("--stage")) { o->stage = v; o->stage_given = 1; }
@@ -4083,19 +4086,20 @@ static void extras_resolve(const portcfg *pc, const options *o)
         X.view_radius = clamp_opt(o->x_view_radius, 0, PORTCFG_RADIUS_MAX);
     if (o->x_far_blur >= 0) X.far_blur = clamp_opt(o->x_far_blur, 0, 100);
     if (o->x_ssaa >= 0) X.ssaa = clamp_opt(o->x_ssaa, 1, 3);
+    if (o->x_msaa >= 0) X.msaa = clamp_opt(o->x_msaa, 0, 8);
     if (o->x_fxaa >= 0) X.fxaa = o->x_fxaa != 0;
     if (o->x_ssao >= 0) X.ssao = o->x_ssao != 0;
     if (o->x_ssao_strength >= 0)
         X.ssao_strength = clamp_opt(o->x_ssao_strength, 0, 100);
     if (o->classic) {
         X.rumble = 0; X.view_radius = 0; X.far_blur = 0; X.ssaa = 1;
-        X.fxaa = 0; X.ssao = 0;
+        X.msaa = 0; X.fxaa = 0; X.ssao = 0;
     }
     g_rumble_gain = (float)X.rumble / 100.0f;
     printf("rally: extras: rumble %d%%, view radius %d%s, far blur %d, "
-           "ssaa %dx, fxaa %d, ssao %d (strength %d)%s\n",
+           "ssaa %dx, msaa %d, fxaa %d, ssao %d (strength %d)%s\n",
            X.rumble, X.view_radius, X.view_radius ? "" : " (the level's)",
-           X.far_blur, X.ssaa, X.fxaa, X.ssao, X.ssao_strength,
+           X.far_blur, X.ssaa, X.msaa, X.fxaa, X.ssao, X.ssao_strength,
            o->classic ? " - --classic" : "");
 }
 
@@ -4180,7 +4184,7 @@ int main(int argc, char **argv)
      * which is what the gate relies on. */
     if (o.window) {
         plat_video_set_vsync(!o.no_vsync);
-        plat_gfx_extras(X.ssaa, X.fxaa, X.far_blur > 0 || X.ssao);
+        plat_gfx_extras(X.ssaa, X.msaa, X.fxaa, X.far_blur > 0 || X.ssao);
         plat_video_set_mode(o.w, o.h, 32, o.fullscreen);
         G.video = plat_video_ok();
         if (!G.video) fprintf(stderr, "rally: no drawable surface - running "

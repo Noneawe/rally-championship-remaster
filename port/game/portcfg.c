@@ -19,8 +19,9 @@ void portcfg_defaults(portcfg *c)
     c->rumble = 70;
     c->view_radius = 30;
     c->far_blur = 30;
-    c->ssaa = 2;
-    c->fxaa = 0;
+    c->ssaa = 1;
+    c->msaa = 4;
+    c->fxaa = 1;
     c->ssao = 1;
     c->ssao_strength = 50;
 }
@@ -35,6 +36,7 @@ static const struct { const char *key; size_t off; int lo, hi; } extras[] = {
     { "view_radius",   offsetof(portcfg, view_radius),   0, PORTCFG_RADIUS_MAX },
     { "far_blur",      offsetof(portcfg, far_blur),      0, 100 },
     { "ssaa",          offsetof(portcfg, ssaa),          1, 3 },
+    { "msaa",          offsetof(portcfg, msaa),          0, 8 },
     { "fxaa",          offsetof(portcfg, fxaa),          0, 1 },
     { "ssao",          offsetof(portcfg, ssao),          0, 1 },
     { "ssao_strength", offsetof(portcfg, ssao_strength), 0, 100 },

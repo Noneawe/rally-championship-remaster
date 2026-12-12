@@ -22,7 +22,7 @@
 #define GL_ZERO                 0
 #define GL_DST_COLOR            0x0306
 
-static int       g_x_ssaa = 1, g_x_fxaa, g_x_post;   /* plat_gfx_extras  */
+static int       g_x_ssaa = 1, g_x_msaa, g_x_fxaa, g_x_post; /* extras */
 static plgl_uint g_fbo_dtex;                          /* depth as texture */
 static int       g_post_ok = -1;                      /* built? -1 untried */
 static int       g_post_div = 2;      /* the passes' size: the frame's / div */
@@ -32,14 +32,15 @@ static int       g_post_w, g_post_h;                  /* the full frame's */
 enum { PP_COPY, PP_BLUR, PP_FARMIX, PP_AO, PP_AOBLUR, PP_AOMUL, PP__COUNT };
 static plgl_uint g_pp[PP__COUNT];
 
-void plat_gfx_extras(int ssaa, int fxaa, int post)
+void plat_gfx_extras(int ssaa, int msaa, int fxaa, int post)
 {
 #ifdef PLAT_SDL2_GLES2
-    if (ssaa > 1 || fxaa || post)
+    if (ssaa > 1 || msaa > 1 || fxaa || post)
         plat_log("GFX: the remaster's extras are desktop GL only - off\n");
-    ssaa = 1; fxaa = 0; post = 0;
+    ssaa = 1; msaa = 0; fxaa = 0; post = 0;
 #endif
     g_x_ssaa = ssaa < 1 ? 1 : ssaa > 3 ? 3 : ssaa;
+    g_x_msaa = msaa < 2 ? 0 : msaa > 8 ? 8 : msaa;
     g_x_fxaa = fxaa != 0;
     g_x_post = post != 0;
 }
@@ -47,7 +48,7 @@ void plat_gfx_extras(int ssaa, int fxaa, int post)
 /* any extra wants the frame off-screen, even in a game-sized window */
 static int extras_want_fbo(void)
 {
-    return g_x_ssaa > 1 || g_x_fxaa || g_x_post;
+    return g_x_ssaa > 1 || g_x_msaa > 1 || g_x_fxaa || g_x_post;
 }
 
 static const char *PP_VS =
@@ -290,6 +291,7 @@ void plat_gfx_post(const plat_post *p)
     if (!do_ao && !do_far) return;
     if (g_post_ok < 0) g_post_ok = post_build();
     if (!g_post_ok) return;
+    ms_resolve();        /* the passes read a plain frame and its depth */
     hw = g_post_w / g_post_div; hh = g_post_h / g_post_div;
 
     /* the game's state, put back below (present_begin's pattern) */
