@@ -25,6 +25,7 @@
 static int       g_x_ssaa = 1, g_x_fxaa, g_x_post;   /* plat_gfx_extras  */
 static plgl_uint g_fbo_dtex;                          /* depth as texture */
 static int       g_post_ok = -1;                      /* built? -1 untried */
+static int       g_post_div = 2;      /* the passes' size: the frame's / div */
 static plgl_uint g_post_fbo[2], g_post_tex[2];        /* half size        */
 static plgl_uint g_ao_fbo, g_ao_tex;                  /* half size        */
 static int       g_post_w, g_post_h;                  /* the full frame's */
@@ -226,7 +227,14 @@ static void post_free(void)
 /* the passes' targets and programs, once, at the frame's size */
 static int post_build(void)
 {
-    int k, hw = g_post_w / 2, hh = g_post_h / 2;
+    int k, hw, hh;
+    /* half size, but no wider than about 1920: at 8K inside (4K x ssaa 2)
+     * a half-size occlusion was 8 Mpx of 12 samples and halved the frame
+     * rate in the forests; it is blurred anyway */
+    g_post_div = 2;
+    while (g_post_w / g_post_div > 2000) g_post_div++;
+    hw = g_post_w / g_post_div;
+    hh = g_post_h / g_post_div;
     if (!g_fbo_dtex || hw < 1 || hh < 1) return 0;
     for (k = 0; k < PP__COUNT; k++)
         if (!g_pp[k] && !(g_pp[k] = pp_link(k))) return 0;
@@ -236,7 +244,7 @@ static int post_build(void)
     gl.UseProgram(g_progs[g_cur]);
     gl.BindTexture(GL_TEXTURE_2D, (g_bound_tex && g_bound_tex < PLAT_GL_MAX_TEX)
                                   ? g_tex_name[g_bound_tex] : 0);
-    plat_log("GFX: post passes ready (%dx%d, half %dx%d)\n",
+    plat_log("GFX: post passes ready (%dx%d, passes at %dx%d)\n",
              g_post_w, g_post_h, hw, hh);
     return 1;
 }
@@ -282,7 +290,7 @@ void plat_gfx_post(const plat_post *p)
     if (!do_ao && !do_far) return;
     if (g_post_ok < 0) g_post_ok = post_build();
     if (!g_post_ok) return;
-    hw = g_post_w / 2; hh = g_post_h / 2;
+    hw = g_post_w / g_post_div; hh = g_post_h / g_post_div;
 
     /* the game's state, put back below (present_begin's pattern) */
     env_off();
