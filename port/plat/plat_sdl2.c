@@ -656,8 +656,8 @@ static void pad_attach(int index)
 }
 
 /* ---- rumble (the remaster's) -------------------------------------------
- * Sent only when it changes, or every 50 ms while on: each call is a report
- * over Bluetooth.  The duration (150 ms) makes the pad fall silent on its own
+ * Sent only when it changes, or every 50 ms while on, and never more often
+ * than every 60 ms: each call is a report over Bluetooth.  The duration (150 ms) makes the pad fall silent on its own
  * if the game stops calling - a hang, a breakpoint. */
 static int      g_focus = 1;
 static uint16_t g_rumble_sent[4];
@@ -672,6 +672,11 @@ static void rumble_send(uint16_t lo, uint16_t hi, uint16_t lt, uint16_t rt,
                lt == g_rumble_sent[2] && rt == g_rumble_sent[3];
     if (!g_pad) return;
     if (!force && same && (!on || now - g_rumble_ms < 50u)) return;
+    /* never faster than ~16 Hz: an Xbox pad on its Bluetooth LE firmware
+     * (5.x) QUEUES rumble reports sent faster than 20 Hz, and a queue that
+     * keeps growing never plays - the motors stop for good, past the game,
+     * until the pad is powered off */
+    if (!force && now - g_rumble_ms < 60u) return;
     SDL_GameControllerRumble(g_pad, lo, hi, on ? 150u : 0u);
     if (SDL_GameControllerHasRumbleTriggers(g_pad))
         SDL_GameControllerRumbleTriggers(g_pad, lt, rt, on ? 150u : 0u);
