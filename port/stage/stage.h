@@ -372,6 +372,14 @@ typedef struct {
      * 0 = the original walk, every cell in the grid. */
     int      cell_cull;
 
+    /* The remaster's: build the polygons on every worker thread
+     * (plat_par_run), emit them here in order.  0 = the original's one loop. */
+    int      parallel;
+
+    /* The remaster's: an object record whose model would be smaller than
+     * this many pixels across is not drawn.  0 = every one, as the original. */
+    float    obj_min_px;
+
     /* [0x005f453c].  FUN_00452c90 rejects a polygon whose flags word
      * (pols+0x02) has any of these bits set - a per-frame draw mask.  Which
      * bits mean what is NOT read; 0 disables the test, which is what the

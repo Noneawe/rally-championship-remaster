@@ -2744,6 +2744,10 @@ static void render(void)
                  rep.have_race ? rep.race.snd_view.rot : NULL);
     v.radius = G.radius;
     v.cell_cull = G.radius > G.radius_level && !getenv("RALLY_NO_CELL_CULL");
+    v.parallel  = G.radius > G.radius_level && !getenv("RALLY_NO_PARALLEL");
+    v.obj_min_px = (G.radius > G.radius_level && !getenv("RALLY_ALL_OBJECTS"))
+                   ? 2.0f * (G.h > 1080 ? (float)G.h / 1080.0f : 1.0f) : 0.0f;
+    /* two pixels of a 1080-line picture: the same size on any screen */
     v.fog = &fog;
     if (!G.day_ramp) stage_view_shade_ld(&v, &stg.ld, stg.have_ld);
     stage_lit_all(&v);
@@ -3757,7 +3761,7 @@ static void usage(void)
         "                      hd_textures=1 keeps it on); --no-hd-textures off\n"
         "  --rumble N          pad rumble 0..100 %% (rally.cfg rumble=, default 70)\n"
         "  --view-radius R     draw radius in cells, 0 = the level's, up to 224\n"
-        "                      (rally.cfg view_radius=, default 30; --radius wins)\n"
+        "                      (rally.cfg view_radius=, default 128; --radius wins)\n"
         "  --far-blur N        blur past the original's distance, 0..100 (30)\n"
         "  --ssaa N            supersampling 1..3 (rally.cfg ssaa=, default 1)\n"
         "  --msaa N            multisampling 0..8 (rally.cfg msaa=, default 4)\n"

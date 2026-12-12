@@ -17,7 +17,7 @@ void portcfg_defaults(portcfg *c)
     c->hd_textures = 0;
     c->pad_curve = 100;
     c->rumble = 70;
-    c->view_radius = 30;
+    c->view_radius = 128;
     c->far_blur = 30;
     c->ssaa = 1;
     c->msaa = 4;

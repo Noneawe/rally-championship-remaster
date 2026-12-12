@@ -444,6 +444,9 @@ void plat_mem_release(void *p, size_t bytes) { (void)bytes; free(p); }
 
 struct plat_thread { int unused; };
 struct plat_mutex  { int unused; };
+
+int  plat_par_workers(void) { return 1; }
+void plat_par_run(void (*fn)(void *ctx, int w), void *ctx) { fn(ctx, 0); }
 struct plat_event  { int set; };
 
 static plat_thread g_thread_stub;

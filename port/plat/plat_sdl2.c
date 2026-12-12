@@ -1275,6 +1275,61 @@ void plat_thread_join(plat_thread *th)
     free(th);
 }
 
+/* ---- the remaster's worker pool (plat_par_*) ---------------------------- */
+#define PLAT_PAR_MAX 16
+static int        g_par_n;                       /* 0: not started yet */
+static SDL_sem   *g_par_go[PLAT_PAR_MAX], *g_par_done;
+static void     (*g_par_fn)(void *, int);
+static void      *g_par_ctx;
+
+static int par_thread(void *p)
+{
+    int w = (int)(intptr_t)p;
+    for (;;) {
+        SDL_SemWait(g_par_go[w]);
+        g_par_fn(g_par_ctx, w);
+        SDL_SemPost(g_par_done);
+    }
+    return 0;
+}
+
+int plat_par_workers(void)
+{
+    if (g_par_n == 0) {
+        const char *e = getenv("RALLY_THREADS");
+        int n = e ? atoi(e) : SDL_GetCPUCount() - 2;    /* leave the GL and
+                                                           audio threads one */
+        int w;
+        if (n < 1) n = 1;
+        if (n > PLAT_PAR_MAX) n = PLAT_PAR_MAX;
+        g_par_n = 1;
+        if (n > 1 && (g_par_done = SDL_CreateSemaphore(0)) != NULL) {
+            for (w = 1; w < n; w++) {
+                SDL_Thread *t;
+                g_par_go[w] = SDL_CreateSemaphore(0);
+                t = g_par_go[w] ? SDL_CreateThread(par_thread, "par",
+                                                   (void *)(intptr_t)w) : NULL;
+                if (!t) break;
+                SDL_DetachThread(t);
+                g_par_n = w + 1;
+            }
+        }
+        plat_log("PLAT: %d worker thread%s for the stage\n", g_par_n,
+                 g_par_n == 1 ? "" : "s");
+    }
+    return g_par_n;
+}
+
+void plat_par_run(void (*fn)(void *ctx, int w), void *ctx)
+{
+    int w, n = plat_par_workers();
+    g_par_fn = fn;
+    g_par_ctx = ctx;
+    for (w = 1; w < n; w++) SDL_SemPost(g_par_go[w]);
+    fn(ctx, 0);
+    for (w = 1; w < n; w++) SDL_SemWait(g_par_done);
+}
+
 struct plat_mutex { SDL_mutex *m; };
 
 plat_mutex *plat_mutex_create(void)

@@ -600,6 +600,15 @@ plat_mutex  *plat_mutex_create(void);
 void         plat_mutex_lock(plat_mutex *m);
 void         plat_mutex_unlock(plat_mutex *m);
 void         plat_mutex_destroy(plat_mutex *m);
+
+/* The remaster's: a pool of worker threads for one job at a time, started
+ * the first time it is asked for.  plat_par_workers: how many run a job, the
+ * caller included (1: there is no pool, plat_par_run calls fn once).
+ * plat_par_run: fn(ctx, w) on every worker, w = 0..workers-1, 0 being the
+ * caller; returns when all of them have.  One job at a time, from one thread.
+ * RALLY_THREADS=n sets the count (1 turns the pool off). */
+int          plat_par_workers(void);
+void         plat_par_run(void (*fn)(void *ctx, int w), void *ctx);
 plat_event  *plat_event_create(void);
 void         plat_event_set(plat_event *e);
 int          plat_event_wait(plat_event *e, int timeout_ms);

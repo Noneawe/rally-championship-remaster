@@ -31,7 +31,7 @@ int main(void)
     CHECK(portcfg_load(&c, dir) == -1);
     CHECK(c.hd_textures == 0 && c.pad_curve == 100);
     CHECK(c.rumble == 70);
-    CHECK(c.view_radius == 30);
+    CHECK(c.view_radius == 128);
     CHECK(c.far_blur == 30);
     CHECK(c.ssaa == 1);
     CHECK(c.msaa == 4);
