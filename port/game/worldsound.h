@@ -122,7 +122,8 @@ void snd_world_collect(snd_world *w, const stage *st, int32_t radius,
                        const float view_m[16]);
 
 /* The same, from a grid the caller holds (the gate). */
-void snd_world_collect_grid(snd_world *w, const int32_t *grid, int32_t radius,
+void snd_world_collect_grid(snd_world *w, const int32_t *grid, int32_t stride,
+                            int32_t radius,
                             const cdat_payload *cdat, const float view_m[16]);
 
 /* One tick: 0x0040E0CC then 0x0040E434, at `clock` with [0x0050C860] =

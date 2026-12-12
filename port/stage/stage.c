@@ -445,7 +445,8 @@ static void grid_rebuild(stage *s, const stage_view *v)
     /* 0x004528b4: the whole rebuild is skipped while the eye stays in the
      * same cell, which is what makes a full sweep of the zube array per
      * rebuild affordable. */
-    if (s->grid_valid && ox == s->grid_x && oz == s->grid_z) {
+    if (s->grid_valid && ox == s->grid_x && oz == s->grid_z
+        && r == s->grid_r) {               /* the remaster's: r too */
         return;
     }
 
@@ -455,7 +456,7 @@ static void grid_rebuild(stage *s, const stage_view *v)
      * oz) alone, as it always has. */
     if (s->prev_valid && s->prev_x == ox && s->prev_z == oz
         && s->prev_r == r) {
-        int32_t tmp[STAGE_GRID_DWORDS];
+        static int32_t tmp[STAGE_GRID_CAP];
         int32_t tx = s->grid_x, tz = s->grid_z, tr = s->grid_r;
         int     tv = s->grid_valid;
 
@@ -463,6 +464,7 @@ static void grid_rebuild(stage *s, const stage_view *v)
         memcpy(s->grid, s->prev_grid, sizeof s->grid);
         memcpy(s->prev_grid, tmp, sizeof tmp);
         s->grid_x = ox; s->grid_z = oz; s->grid_r = r; s->grid_valid = 1;
+        s->grid_stride = STAGE_GRID_STRIDE_FOR(r);
         s->prev_x = tx; s->prev_z = tz; s->prev_r = tr; s->prev_valid = tv;
         return;
     }
@@ -477,8 +479,9 @@ static void grid_rebuild(stage *s, const stage_view *v)
     s->grid_z = oz;
     s->grid_r = r;
     s->grid_valid = 1;
+    s->grid_stride = STAGE_GRID_STRIDE_FOR(r);
 
-    for (i = 0; i < STAGE_GRID_DWORDS; i++) {
+    for (i = 0; i < s->grid_stride * s->grid_stride; i++) {
         s->grid[i] = (int32_t)STAGE_GRID_EMPTY;
     }
 
@@ -507,7 +510,7 @@ static void grid_rebuild(stage *s, const stage_view *v)
         if (dz > (uint32_t)two_r) {
             continue;
         }
-        s->grid[(int32_t)(dz * STAGE_GRID_STRIDE + dx)] = i;
+        s->grid[(int32_t)(dz * (uint32_t)s->grid_stride + dx)] = i;
     }
 }
 
@@ -2080,7 +2083,7 @@ void stage_draw(stage *s, const stage_view *v, stage_stats *st)
      * fill value.  Note the comparison is UNSIGNED and against the fill
      * itself, so every index below 0x0fffffff is taken. */
     last = s->cdat.nzube - 1;
-    for (i = 0; i < STAGE_GRID_DWORDS; i++) {
+    for (i = 0; i < s->grid_stride * s->grid_stride; i++) {
         int32_t zi = s->grid[i];
         if (zi == last) {
             last = -1;                 /* `MOV EBP,0xffffffff` at 0x00452a8c */

@@ -115,6 +115,10 @@
 #include "rumble.h"
 
 static void rumble_car_step(double speed);   /* the pad, below */
+/* the remaster's extras as this run uses them: rally.cfg, then the flags,
+ * then --classic over everything (extras_resolve).  Read by the race, the
+ * renderer and the pad. */
+static portcfg X;
 #include "carshadow.h"
 #include "rplrec.h"
 
@@ -335,6 +339,7 @@ static struct {
     /* what a live run measures (guardrail 4: instability is a finding) */
     long        nan_step, offroad_steps, d4b3_due, d4b3_ran;
     double      max_speed, dist;
+    int32_t     radius_level;  /* the level's own radius, before view_radius */
     /* a non-finite car value STOPS the run (the port's guard, not
      * the original's: it never drives the set pieces where this happens,
      * Stepping on would index tables
@@ -3293,11 +3298,17 @@ static void load(const options *o)
         int pr = stg.have_ld ? (int)ld_dw(&stg.ld, 0x1fd4 + 4 * (unsigned)pidx) : 0;
         G.radius = o->radius > 0 ? o->radius : pr;
         if (G.radius < 1) G.radius = 1;
+        /* the remaster's view_radius: farther than the level's, never
+         * nearer (0 = the level's own) */
+        G.radius_level = G.radius;
+        if (o->radius <= 0 && X.view_radius > G.radius) G.radius = X.view_radius;
         if (G.radius > STAGE_RADIUS_MAX) G.radius = STAGE_RADIUS_MAX;
         printf("rally: draw radius %d cells (level preset %d: R %d)%s\n",
                G.radius, pidx, pr, o->radius > 0 ? " - forced by --radius" : "");
     }
-    objscene_backdrop_params(&G.bg, &stg.ld, stg.have_ld, G.radius, 0);
+    /* the sky stays where the level put it: the original radius (a
+     * farther view_radius only draws more ground in front of it) */
+    objscene_backdrop_params(&G.bg, &stg.ld, stg.have_ld, G.radius_level, 0);
     /* LOCALDAT +0x600 / +0x60c, the shade ramp's ends: RALLY_DAY_RAMP keeps
      * the black -> white identity ramp the port drew every stage with, and
      * with it the old object shade and no headlights - the A/B. */
@@ -4026,10 +4037,6 @@ static int menus(options *op);
  * launcher's copy of car+0x088 and the top speed (0x00481518..). */
 static fe_result g_result;
 
-/* the remaster's extras as this run uses them: rally.cfg, then the flags,
- * then --classic over everything.  Read by the race, the renderer and the
- * pad (X.rumble etc.). */
-static portcfg X;
 
 static int clamp_opt(int v, int lo, int hi)
 {
