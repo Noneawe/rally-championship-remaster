@@ -100,3 +100,8 @@ endif()
 add_executable(portcfg_check portcfg_check.c portcfg.c)
 target_link_libraries(portcfg_check PRIVATE rally_c_flags)
 add_test(NAME portcfg COMMAND portcfg_check)
+
+# the pad's rumble model: ctest -R rumble
+add_executable(rumble_check rumble_check.c rumble.c)
+target_link_libraries(rumble_check PRIVATE rally_c_flags m)
+add_test(NAME rumble COMMAND rumble_check)
