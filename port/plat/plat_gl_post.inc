@@ -85,33 +85,48 @@ static const char *PP_FS[PP__COUNT] = {
 "    gl_FragColor = vec4(texture2D(u_src, v_buv).rgb, t);\n"
 "    if (u_far.w > 0.5) gl_FragColor = vec4(d, fract(d * 16.0), t, 1.0);\n"
 "}\n",
-/* PP_AO: the occlusion, from the depth alone.  12 samples on a spiral in
- * screen space, sized so they span u_ao.x world units at the pixel's
- * distance; a sample nearer the eye than the pixel by up to the radius
- * occludes it.  Rotated per pixel (interleaved) so the blur hides the
- * pattern. */
+/* PP_AO: the occlusion.  The pixel's view-space position from the
+ * (linear) depth and the camera's focal length and centre, its normal from
+ * the position's screen derivatives, then 12 points in the hemisphere about
+ * that normal: each projected back to the screen, and occluded if the scene
+ * there is nearer than the point (within the radius).  A depth-only test
+ * darkens every slope seen at a grazing angle; the hemisphere does not. */
 "uniform sampler2D u_depth;\n"
 "uniform vec4 u_ao;\n"           /* radius (world), depth_world, fade (depth), - */
-"uniform vec2 u_px;\n"           /* one texel of the full frame             */
-"uniform vec2 u_proj;\n"         /* pixels per world unit at distance 1     */
+"uniform vec4 u_cam;\n"          /* focal, centre x, centre y (frame px), - */
+"uniform vec2 u_size;\n"         /* the frame, pixels */
 "varying vec2 v_buv;\n"
+"vec3 pos(vec2 uv, float d) {\n"
+"    float z = d * u_ao.y;\n"
+"    vec2 px = vec2(uv.x * u_size.x, (1.0 - uv.y) * u_size.y);\n"
+"    return vec3((px.x - u_cam.y) * z / u_cam.x, (u_cam.z - px.y) * z / u_cam.x, z);\n"
+"}\n"
+"vec2 proj(vec3 p) {\n"
+"    vec2 px = vec2(p.x * u_cam.x / p.z + u_cam.y, u_cam.z - p.y * u_cam.x / p.z);\n"
+"    return vec2(px.x / u_size.x, 1.0 - px.y / u_size.y);\n"
+"}\n"
 "void main() {\n"
 "    float d = texture2D(u_depth, v_buv).r;\n"
 "    if (d >= u_ao.z || d <= 0.0) { gl_FragColor = vec4(1.0); return; }\n"
-"    float z = d * u_ao.y;\n"
-"    float rpx = u_ao.x * u_proj.x / z;\n"        /* the radius in pixels   */
-"    rpx = clamp(rpx, 2.0, 64.0);\n"
+"    vec3 P = pos(v_buv, d);\n"
+"    vec3 N = normalize(cross(dFdx(P), dFdy(P)));\n"
+"    if (dot(N, P) > 0.0) N = -N;\n"            /* toward the eye (at 0) */
 "    float a = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;\n"
 "    float occ = 0.0;\n"
 "    for (int i = 0; i < 12; i++) {\n"
 "        float fi = float(i) + 0.5;\n"
-"        float r = rpx * sqrt(fi / 12.0);\n"
+"        float cz = 1.0 - fi / 12.0 * 2.0;\n"   /* a spiral over the sphere */
+"        float r = sqrt(max(0.0, 1.0 - cz * cz));\n"
 "        float th = a + fi * 2.39996323;\n"
-"        vec2 o = vec2(cos(th), sin(th)) * r * u_px;\n"
-"        float sz = texture2D(u_depth, v_buv + o).r * u_ao.y;\n"
-"        float dz = z - sz;\n"                     /* > 0: the sample is nearer */
-"        float w = clamp(1.0 - dz / u_ao.x, 0.0, 1.0);\n" /* range check    */
-"        occ += (dz > 0.02 * u_ao.x ? 1.0 : 0.0) * w;\n"
+"        vec3 dir = vec3(cos(th) * r, sin(th) * r, cz);\n"
+"        if (dot(dir, N) < 0.0) dir = -dir;\n"
+"        float k = mix(0.15, 1.0, (fi / 12.0) * (fi / 12.0));\n"
+"        vec3 S = P + dir * (u_ao.x * k);\n"
+"        if (S.z <= 0.1) continue;\n"
+"        vec2 uv = proj(S);\n"
+"        float sz = texture2D(u_depth, uv).r * u_ao.y;\n"
+"        float range = clamp(u_ao.x / max(abs(P.z - sz), 1e-4), 0.0, 1.0);\n"
+"        occ += (sz < S.z - 0.03 * u_ao.x ? 1.0 : 0.0) * range;\n"
 "    }\n"
 "    float fade = 1.0 - smoothstep(u_ao.z * 0.6, u_ao.z, d);\n"
 "    gl_FragColor = vec4(vec3(1.0 - occ / 12.0 * fade), 1.0);\n"
@@ -297,14 +312,15 @@ void plat_gfx_post(const plat_post *p)
         pr = g_pp[PP_AO];
         gl.Uniform4f(gl.GetUniformLocation(pr, "u_ao"), p->ssao_radius,
                      p->depth_world, p->ssao_fade, 0.0f);
-        gl.Uniform2f(gl.GetUniformLocation(pr, "u_px"),
-                     1.0f / (float)g_post_w, 1.0f / (float)g_post_h);
-        {   /* proj_px is in the game's pixels; the frame may be larger */
+        {   /* the camera is in the game's pixels; the frame may be larger */
             int gw = 0, gh = 0;
+            float k;
             plat_video_get_mode(&gw, &gh, NULL);
-            gl.Uniform2f(gl.GetUniformLocation(pr, "u_proj"),
-                         p->proj_px * (gw > 0 ? (float)g_post_w / (float)gw : 1.0f),
-                         0.0f);
+            k = gw > 0 ? (float)g_post_w / (float)gw : 1.0f;
+            gl.Uniform4f(gl.GetUniformLocation(pr, "u_cam"), p->proj_px * k,
+                         p->centre_x * k, p->centre_y * k, 0.0f);
+            gl.Uniform2f(gl.GetUniformLocation(pr, "u_size"),
+                         (float)g_post_w, (float)g_post_h);
         }
         pp_quad();
         glf.BindFramebuffer(GL_FRAMEBUFFER, g_ao_fbo);

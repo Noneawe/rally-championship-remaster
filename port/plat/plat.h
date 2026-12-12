@@ -539,7 +539,8 @@ typedef struct plat_post {
     float ssao_radius;          /* its reach, world units                   */
     float ssao_fade;            /* window depth past which it is gone       */
     float depth_world;          /* world units per unit of window depth     */
-    float proj_px;              /* frame pixels per world unit at distance 1 */
+    float proj_px;              /* the camera's focal length, game pixels   */
+    float centre_x, centre_y;   /* its centre on the screen, game pixels    */
 } plat_post;
 void plat_gfx_post(const plat_post *p);
 /* ---- 8. file ----------------------------------------------------------- */

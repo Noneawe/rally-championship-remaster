@@ -2573,6 +2573,8 @@ static void render_post(const stage_view *v)
         p.ssao_radius = 1.5f;                       /* world units: metres */
         p.ssao_fade   = 150.0f / p.depth_world;
         p.proj_px     = v->focal;
+        p.centre_x    = v->centre_x;
+        p.centre_y    = v->centre_y;
     }
     plat_gfx_post(&p);
 }
