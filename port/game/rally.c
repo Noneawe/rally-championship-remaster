@@ -2553,6 +2553,30 @@ static void sun_glare_pass(void)
 }
 
 /* 0x00453C27 + 0x004538A4 + 0x004539C7, for the main view */
+/* the remaster's post passes (plat.h's plat_post): the far blur over what
+ * a farther view_radius added, and the ambient occlusion.  After the 3D
+ * scene, before the windscreen, the mirror and the HUD. */
+static void render_post(const stage_view *v)
+{
+    plat_post p;
+    float dscale = stage_depth_scale(v->radius, v->detail);
+    memset(&p, 0, sizeof p);
+    if (!(dscale > 0.0f)) return;
+    p.depth_world = 1.0f / (dscale * 65536.0f);
+    if (X.far_blur > 0 && G.radius > G.radius_level) {
+        p.far_start = (float)(G.radius_level * 32) * 0.7f / p.depth_world;
+        p.far_end   = (float)(G.radius * 32) * 0.9f / p.depth_world;
+        p.far_blur  = (float)X.far_blur / 100.0f;
+    }
+    if (X.ssao && X.ssao_strength > 0) {
+        p.ssao        = (float)X.ssao_strength / 100.0f;
+        p.ssao_radius = 1.5f;                       /* world units: metres */
+        p.ssao_fade   = 150.0f / p.depth_world;
+        p.proj_px     = v->focal;
+    }
+    plat_gfx_post(&p);
+}
+
 static void render_engine(const stage_view *v)
 {
     const sim_camera *cam = &G.camx.cam;
@@ -2711,7 +2735,7 @@ static void render(void)
      * [0x006CD308] / [0x006CD310] (stage.h, FUN_004365A6) - so it is rebuilt
      * where the car is.  THE PORT'S READING: when the original rebuilds it
      * has not been read; on 44 of 48 levels the blend changes nothing. */
-    stage_fog_build(&fog, &stg.ld, stg.have_ld, G.radius,
+    stage_fog_build(&fog, &stg.ld, stg.have_ld, G.radius, G.radius_level,
                     G.car.pos[0], G.car.pos[2]);
     /* the original's camera, 0x00436D04 / 0x00436E4C (camview.h). */
     camview_main(&v, G.w, G.h, &G.camx.cam, &G.car, &G.camk, NULL, NULL,
@@ -2740,6 +2764,7 @@ static void render(void)
     }
     render_scene(&v, 0);
     rt_mark(RT_CARS);
+    render_post(&v);
     /* the ambience hears from [0x0059F014] as the LAST view left it */
     memcpy(last_view_m, v.m, sizeof last_view_m);
     /* 0x00453C27, then 0x004538A4 - the engine's tick and its draw
@@ -3300,7 +3325,12 @@ static void load(const options *o)
         if (G.radius < 1) G.radius = 1;
         /* the remaster's view_radius: farther than the level's, never
          * nearer (0 = the level's own) */
-        G.radius_level = G.radius;
+        /* the level's own (or the forced radius, if nearer): what the fog
+         * and the sky were made for */
+        G.radius_level = pr < 1 ? 1 : pr;
+        if (G.radius_level > G.radius) G.radius_level = G.radius;
+        if (G.radius_level > STAGE_RADIUS_ORIG_MAX)
+            G.radius_level = STAGE_RADIUS_ORIG_MAX;
         if (o->radius <= 0 && X.view_radius > G.radius) G.radius = X.view_radius;
         if (G.radius > STAGE_RADIUS_MAX) G.radius = STAGE_RADIUS_MAX;
         printf("rally: draw radius %d cells (level preset %d: R %d)%s\n",
@@ -4148,6 +4178,7 @@ int main(int argc, char **argv)
      * which is what the gate relies on. */
     if (o.window) {
         plat_video_set_vsync(!o.no_vsync);
+        plat_gfx_extras(X.ssaa, X.fxaa, X.far_blur > 0 || X.ssao);
         plat_video_set_mode(o.w, o.h, 32, o.fullscreen);
         G.video = plat_video_ok();
         if (!G.video) fprintf(stderr, "rally: no drawable surface - running "

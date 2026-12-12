@@ -271,7 +271,8 @@ static int32_t fog_noise_sample(int32_t x, int32_t z)
  * DIFFER (LEVEL44, 64, 65 and 66) are the only ones to notice: on the other
  * 44 the lerp's two endpoints are equal and the map cancels out. */
 void stage_fog_build(stage_fog *f, const ld_file *ld, int have_ld,
-                     int32_t radius, int32_t eye_x, int32_t eye_z)
+                     int32_t radius, int32_t radius_orig,
+                     int32_t eye_x, int32_t eye_z)
 {
     int32_t idx, near_e, far_e, base, flat658, blend, step, acc = 0, x;
     int32_t i;
@@ -297,6 +298,8 @@ void stage_fog_build(stage_fog *f, const ld_file *ld, int have_ld,
     blend = fog_noise_sample(eye_x, eye_z);
     step  = (near_e << 8)
           + (int32_t)(((int64_t)blend * (int64_t)(far_e - near_e)) >> 8);
+    if (radius_orig > 0 && radius > radius_orig)      /* the remaster's */
+        step = (int32_t)((int64_t)step * radius_orig / radius);
 
     /* [0x005F0B18] = [0x005BD538] * 0x20 at 0x0044C51B - the same zfar the
      * depth scale is built from - and the length is that times 8, which is

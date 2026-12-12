@@ -522,6 +522,26 @@ int  plat_pad_read(plat_pad *p);
  * it cannot do.  plat_pad_has_trigger_rumble: 1 if the triggers have. */
 void plat_pad_rumble(float lo, float hi, float lt, float rt);
 int  plat_pad_has_trigger_rumble(void);
+
+/* ---- the remaster's picture extras (plat_gl_post.inc) -----------------
+ * plat_gfx_extras: once, before the first frame.  ssaa 1..3 draws the frame
+ * that many times larger and scales it down; fxaa smooths the result; post
+ * enables plat_gfx_post.  Off (1, 0, 0) is the picture as it always was.
+ * Desktop GL only: other backends ignore them. */
+void plat_gfx_extras(int ssaa, int fxaa, int post);
+
+/* Called after the 3D scene, before the HUD.  Depths are window depths,
+ * 0..1, which the engine makes linear: depth * depth_world = distance. */
+typedef struct plat_post {
+    float far_start, far_end;   /* the far blur's ramp, window depth        */
+    float far_blur;             /* 0..1, 0 off                              */
+    float ssao;                 /* ambient occlusion strength 0..1, 0 off   */
+    float ssao_radius;          /* its reach, world units                   */
+    float ssao_fade;            /* window depth past which it is gone       */
+    float depth_world;          /* world units per unit of window depth     */
+    float proj_px;              /* frame pixels per world unit at distance 1 */
+} plat_post;
+void plat_gfx_post(const plat_post *p);
 /* ---- 8. file ----------------------------------------------------------- */
 /* Thin on purpose: the game does its own buffering, and every asset path
  * already goes through vfs_resolve_path (0x00402FEB), which stays ABOVE this

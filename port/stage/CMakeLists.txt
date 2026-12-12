@@ -25,3 +25,8 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
 endif()
 
 target_link_libraries(rally_stage PUBLIC rally_formats PRIVATE rally_c_flags)
+
+# the fog ramp: ctest -R stage_fog
+add_executable(stage_fog_check stage_fog_check.c)
+target_link_libraries(stage_fog_check PRIVATE rally_stage plat_null rally_c_flags m)
+add_test(NAME stage_fog COMMAND stage_fog_check)

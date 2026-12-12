@@ -542,6 +542,11 @@ static plat_tex  g_next_tex = 1;
  * gate, and the handheld at its panel's size) never builds it at all. */
 static int       g_fbo_ok, g_fbo_tried, g_fbo_on;
 static plgl_uint g_fbo, g_fbo_tex, g_fbo_depth, g_blit_prog, g_blit_vbo;
+/* the remaster's (plat_gl_post.inc, included at the end) */
+static int       g_x_ssaa, g_x_fxaa, g_x_post;
+static plgl_uint g_fbo_dtex;
+static int       g_post_w, g_post_h;
+static int       extras_want_fbo(void);
 static plgl_int  u_blit_src;
 
 /* plat_sdl2.c's: the window's drawable size, 0 x 0 without one. */
@@ -891,6 +896,23 @@ static int fbo_build(int w, int h)
      * so it is the render target, not the scaling.  It never reaches a gate:
      * the off-screen frame is used only when the window is not the game's
      * size, and every gate draws headless or in a game-sized window. */
+    g_post_w = w;
+    g_post_h = h;
+    if (g_x_post) {
+        /* the remaster's post passes read the depth: a texture, not a
+         * renderbuffer (the same 24 bits) */
+        gl.GenTextures(1, &g_fbo_dtex);
+        gl.BindTexture(GL_TEXTURE_2D, g_fbo_dtex);
+        gl.TexImage2D(GL_TEXTURE_2D, 0, (plgl_int)GL_DEPTH_COMPONENT24, w, h, 0,
+                      0x1902 /* GL_DEPTH_COMPONENT */, 0x1405 /* UNSIGNED_INT */,
+                      NULL);
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (plgl_int)GL_NEAREST);
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (plgl_int)GL_NEAREST);
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (plgl_int)GL_CLAMP_TO_EDGE);
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (plgl_int)GL_CLAMP_TO_EDGE);
+        gl.BindTexture(GL_TEXTURE_2D, (g_bound_tex && g_bound_tex < PLAT_GL_MAX_TEX)
+                                      ? g_tex_name[g_bound_tex] : 0);
+    }
     glf.GenRenderbuffers(1, &g_fbo_depth);
     glf.BindRenderbuffer(GL_RENDERBUFFER, g_fbo_depth);
     glf.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
@@ -899,8 +921,12 @@ static int fbo_build(int w, int h)
     glf.BindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     glf.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                              GL_TEXTURE_2D, g_fbo_tex, 0);
-    glf.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
-                                GL_RENDERBUFFER, g_fbo_depth);
+    if (g_fbo_dtex)
+        glf.FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                 GL_TEXTURE_2D, g_fbo_dtex, 0);
+    else
+        glf.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                    GL_RENDERBUFFER, g_fbo_depth);
     if (glf.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         plat_log("GFX: no 24-bit off-screen depth - 16 bits\n");
         glf.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
@@ -923,7 +949,8 @@ static void fbo_select(int dw, int dh)
     int w = 0, h = 0, want;
 
     plat_video_get_mode(&w, &h, NULL);
-    want = dw > 0 && dh > 0 && (dw != w || dh != h || plat_touch_view(NULL, NULL, NULL));
+    want = dw > 0 && dh > 0 && (dw != w || dh != h || plat_touch_view(NULL, NULL, NULL)
+                                || extras_want_fbo());
     if (want && !g_fbo_tried) {
         g_fbo_tried = 1;
         g_fbo_ok = fbo_build(w, h);
@@ -2318,3 +2345,5 @@ void plat_gfx_tex_bind(plat_tex t)  /* was 0x0041A052, stage 0 only */
         uni_set(U_TEXTURED, 0.0f, 0.0f, 0.0f, 0.0f);
     }
 }
+
+#include "plat_gl_post.inc"

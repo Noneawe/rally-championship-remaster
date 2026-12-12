@@ -327,7 +327,12 @@ typedef struct {
  * no car, so it samples at the eye.  `ld` may be absent, which gives a ramp
  * of zeros and a black fog colour. */
 void stage_fog_build(stage_fog *f, const ld_file *ld, int have_ld,
-                     int32_t radius, int32_t eye_x, int32_t eye_z);
+                     int32_t radius, int32_t radius_orig,
+                     int32_t eye_x, int32_t eye_z);
+/* radius_orig, THE REMASTER'S: the level's own radius.  A farther radius
+ * stretches the ramp by radius / radius_orig, so its far edge is as fogged
+ * as the original's edge was and nothing beyond turns solid fog colour.
+ * radius_orig >= radius (or <= 0) is the original's ramp exactly. */
 
 /* FUN_0044C321 for one corner: 255 - ramp[clamp(fistp(view_z) >> 13)]. */
 unsigned stage_fog_byte(const stage_fog *f, float view_z);
