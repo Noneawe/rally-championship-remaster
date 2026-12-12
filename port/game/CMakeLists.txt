@@ -95,3 +95,8 @@ target_link_libraries(rally PRIVATE rally_simload rally_objscene rally_stage
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   set_source_files_properties(wipers.c PROPERTIES COMPILE_OPTIONS -frounding-math)
 endif()
+
+# rally.cfg's settings: ctest -R portcfg
+add_executable(portcfg_check portcfg_check.c portcfg.c)
+target_link_libraries(portcfg_check PRIVATE rally_c_flags)
+add_test(NAME portcfg COMMAND portcfg_check)

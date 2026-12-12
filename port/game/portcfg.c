@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 
 static void cfg_path(char *out, size_t n, const char *dir)
@@ -15,7 +16,30 @@ void portcfg_defaults(portcfg *c)
 {
     c->hd_textures = 0;
     c->pad_curve = 100;
+    c->rumble = 70;
+    c->view_radius = 30;
+    c->far_blur = 30;
+    c->ssaa = 2;
+    c->fxaa = 0;
+    c->ssao = 1;
+    c->ssao_strength = 50;
 }
+
+static int clampi(int v, int lo, int hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+static const struct { const char *key; size_t off; int lo, hi; } extras[] = {
+    { "rumble",        offsetof(portcfg, rumble),        0, 100 },
+    { "view_radius",   offsetof(portcfg, view_radius),   0, PORTCFG_RADIUS_MAX },
+    { "far_blur",      offsetof(portcfg, far_blur),      0, 100 },
+    { "ssaa",          offsetof(portcfg, ssaa),          1, 3 },
+    { "fxaa",          offsetof(portcfg, fxaa),          0, 1 },
+    { "ssao",          offsetof(portcfg, ssao),          0, 1 },
+    { "ssao_strength", offsetof(portcfg, ssao_strength), 0, 100 },
+};
+#define N_EXTRAS (sizeof extras / sizeof extras[0])
 
 int portcfg_load(portcfg *c, const char *dir)
 {
@@ -30,6 +54,17 @@ int portcfg_load(portcfg *c, const char *dir)
         *eq = 0;
         if (strcmp(line, "hd_textures") == 0) c->hd_textures = atoi(eq + 1) != 0;
         if (strcmp(line, "pad_curve") == 0) c->pad_curve = atoi(eq + 1);
+        {
+            size_t i;
+            for (i = 0; i < N_EXTRAS; i++)
+                if (strcmp(line, extras[i].key) == 0) {
+                    int v = atoi(eq + 1);
+                    /* the 0/1 switches: any non-zero is on */
+                    if (extras[i].hi == 1) v = v != 0;
+                    *(int *)((char *)c + extras[i].off) =
+                        clampi(v, extras[i].lo, extras[i].hi);
+                }
+        }
     }
     fclose(f);
     return 0;
@@ -44,5 +79,11 @@ int portcfg_save(const portcfg *c, const char *dir)
     fprintf(f, "# rally: the port's own settings (not the original's)\n");
     fprintf(f, "hd_textures=%d\n", c->hd_textures);
     fprintf(f, "pad_curve=%d\n", c->pad_curve);
+    {
+        size_t i;
+        for (i = 0; i < N_EXTRAS; i++)
+            fprintf(f, "%s=%d\n", extras[i].key,
+                    *(const int *)((const char *)c + extras[i].off));
+    }
     return fclose(f) == 0 ? 0 : -1;
 }

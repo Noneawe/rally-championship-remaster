@@ -178,6 +178,10 @@ typedef struct {
     int         no_record;         /* --no-record: the menus' race writes none  */
     int         unlock_a8;         /* --unlock-a8: [0x70CC34] = 1    */
     int         hd_textures;       /* --[no-]hd-textures: -1 = rally.cfg's  */
+    /* the remaster's extras: -1 = rally.cfg's (portcfg.h) */
+    int         x_rumble, x_view_radius, x_far_blur, x_ssaa, x_fxaa, x_ssao,
+                x_ssao_strength;
+    int         classic;           /* --classic: every extra off             */
     int         no_quit_confirm;   /* --no-quit-confirm: the original's quit */
     int         quit_confirm;      /* --quit-confirm: the guard in a script  */
     int         car_atlas;         /* --car-atlas: the cars' plates in one */
@@ -3664,6 +3668,15 @@ static void usage(void)
         "                      there is read from the install's own var\\)\n"
         "  --hd-textures       HD TEXTURES on for this run (rally.cfg's\n"
         "                      hd_textures=1 keeps it on); --no-hd-textures off\n"
+        "  --rumble N          pad rumble 0..100 %% (rally.cfg rumble=, default 70)\n"
+        "  --view-radius R     draw radius in cells, 0 = the level's, up to 48\n"
+        "                      (rally.cfg view_radius=, default 30; --radius wins)\n"
+        "  --far-blur N        blur past the original's distance, 0..100 (30)\n"
+        "  --ssaa N            supersampling 1..3 (rally.cfg ssaa=, default 2)\n"
+        "  --fxaa, --no-fxaa   FXAA on the output (default off)\n"
+        "  --ssao, --no-ssao   ambient occlusion (default on)\n"
+        "  --ssao-strength N   0..100 (default 50)\n"
+        "  --classic           every extra above off: the remaster as released\n"
         "  --no-save           write nothing (a --menu-keys script writes only\n"
         "                      with --user-dir)\n"
         "  --no-quit-confirm   the main menu quits at once, as the original's\n"
@@ -3753,6 +3766,8 @@ static int parse(int argc, char **argv, options *o)
     else o->assets_given = 1;
     o->fullscreen = -1;
     o->hd_textures = -1;
+    o->x_rumble = o->x_view_radius = o->x_far_blur = o->x_ssaa = -1;
+    o->x_fxaa = o->x_ssao = o->x_ssao_strength = -1;
     o->stage = "LEVEL33";
     o->finish = -1;
     o->carparts = -1;                 /* a new career's: 0x00482FE1 */
@@ -3773,6 +3788,11 @@ static int parse(int argc, char **argv, options *o)
         const char *a = argv[i], *v = (i + 1 < argc) ? argv[i + 1] : NULL;
 #define ARG(name) (strcmp(a, name) == 0 && v && (++i, 1))
         if (ARG("--assets")) { o->assets = v; o->assets_given = 1; }
+        else if (ARG("--rumble")) o->x_rumble = atoi(v);
+        else if (ARG("--view-radius")) o->x_view_radius = atoi(v);
+        else if (ARG("--far-blur")) o->x_far_blur = atoi(v);
+        else if (ARG("--ssaa")) o->x_ssaa = atoi(v);
+        else if (ARG("--ssao-strength")) o->x_ssao_strength = atoi(v);
         else if (ARG("--image")) o->image = v;
         else if (ARG("--stage")) { o->stage = v; o->stage_given = 1; }
         else if (ARG("--finish")) { o->finish = atol(v); o->stage_given = 1; }
@@ -3864,6 +3884,11 @@ static int parse(int argc, char **argv, options *o)
         else if (strcmp(a, "--unlock-a8") == 0) o->unlock_a8 = 1;       
         else if (strcmp(a, "--hd-textures") == 0) o->hd_textures = 1;   
         else if (strcmp(a, "--no-hd-textures") == 0) o->hd_textures = 0;
+        else if (strcmp(a, "--classic") == 0) o->classic = 1;
+        else if (strcmp(a, "--fxaa") == 0) o->x_fxaa = 1;
+        else if (strcmp(a, "--no-fxaa") == 0) o->x_fxaa = 0;
+        else if (strcmp(a, "--ssao") == 0) o->x_ssao = 1;
+        else if (strcmp(a, "--no-ssao") == 0) o->x_ssao = 0;
         else if (strcmp(a, "--no-quit-confirm") == 0) o->no_quit_confirm = 1;
         else if (strcmp(a, "--quit-confirm") == 0) o->quit_confirm = 1;
         else if (strcmp(a, "--pad-nintendo") == 0) pad_nintendo = 1;
@@ -3958,6 +3983,39 @@ static int menus(options *op);
  * launcher's copy of car+0x088 and the top speed (0x00481518..). */
 static fe_result g_result;
 
+/* the remaster's extras as this run uses them: rally.cfg, then the flags,
+ * then --classic over everything.  Read by the race, the renderer and the
+ * pad (X.rumble etc.). */
+static portcfg X;
+
+static int clamp_opt(int v, int lo, int hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+static void extras_resolve(const portcfg *pc, const options *o)
+{
+    X = *pc;
+    if (o->x_rumble >= 0) X.rumble = clamp_opt(o->x_rumble, 0, 100);
+    if (o->x_view_radius >= 0)
+        X.view_radius = clamp_opt(o->x_view_radius, 0, PORTCFG_RADIUS_MAX);
+    if (o->x_far_blur >= 0) X.far_blur = clamp_opt(o->x_far_blur, 0, 100);
+    if (o->x_ssaa >= 0) X.ssaa = clamp_opt(o->x_ssaa, 1, 3);
+    if (o->x_fxaa >= 0) X.fxaa = o->x_fxaa != 0;
+    if (o->x_ssao >= 0) X.ssao = o->x_ssao != 0;
+    if (o->x_ssao_strength >= 0)
+        X.ssao_strength = clamp_opt(o->x_ssao_strength, 0, 100);
+    if (o->classic) {
+        X.rumble = 0; X.view_radius = 0; X.far_blur = 0; X.ssaa = 1;
+        X.fxaa = 0; X.ssao = 0;
+    }
+    printf("rally: extras: rumble %d%%, view radius %d%s, far blur %d, "
+           "ssaa %dx, fxaa %d, ssao %d (strength %d)%s\n",
+           X.rumble, X.view_radius, X.view_radius ? "" : " (the level's)",
+           X.far_blur, X.ssaa, X.fxaa, X.ssao, X.ssao_strength,
+           o->classic ? " - --classic" : "");
+}
+
 int main(int argc, char **argv)
 {
     options o;
@@ -3998,6 +4056,7 @@ int main(int argc, char **argv)
         portcfg pc;
         portcfg_load(&pc, o.user_dir);
         if (o.hd_textures >= 0) pc.hd_textures = o.hd_textures;
+        extras_resolve(&pc, &o);
         if (!pack && pc.hd_textures) pack = "hd";
         car_input_set_curve(pc.pad_curve);           /* 100 = linear */
         if (pc.pad_curve != 100) printf("rally: pad steering curve %d%%\n", pc.pad_curve);
