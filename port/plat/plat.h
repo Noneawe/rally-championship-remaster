@@ -514,6 +514,14 @@ typedef struct plat_pad {
 
 /* The pad as of the last plat_input_poll.  Returns p->present. */
 int  plat_pad_read(plat_pad *p);
+
+/* The remaster's rumble (the original had none): the two body motors (lo
+ * the heavy one, hi the light one) and the triggers', each 0..1.  Holds
+ * until the next call; all zero is off.  Silent while the window has no
+ * focus.  A pad without motors, or triggers without their own, ignores what
+ * it cannot do.  plat_pad_has_trigger_rumble: 1 if the triggers have. */
+void plat_pad_rumble(float lo, float hi, float lt, float rt);
+int  plat_pad_has_trigger_rumble(void);
 /* ---- 8. file ----------------------------------------------------------- */
 /* Thin on purpose: the game does its own buffering, and every asset path
  * already goes through vfs_resolve_path (0x00402FEB), which stays ABOVE this

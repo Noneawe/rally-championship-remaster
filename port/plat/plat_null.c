@@ -320,6 +320,9 @@ int plat_quit_requested(void) { return 0; }
 
 /* no pad, so the game takes the keyboard's arms only. */
 int plat_pad_read(plat_pad *p) { memset(p, 0, sizeof *p); return 0; }
+void plat_pad_rumble(float lo, float hi, float lt, float rt)
+{ (void)lo; (void)hi; (void)lt; (void)rt; }
+int plat_pad_has_trigger_rumble(void) { return 0; }
 void plat_gfx_set_stream(int mode) { (void)mode; }
 void plat_gfx_set_tap(plat_gfx_tap_fn fn) { (void)fn; }  
 

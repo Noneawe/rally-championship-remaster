@@ -112,6 +112,9 @@
 #include "frontend.h"
 #include "arcade.h"
 #include "portcfg.h"
+#include "rumble.h"
+
+static void rumble_car_step(double speed);   /* the pad, below */
 #include "carshadow.h"
 #include "rplrec.h"
 
@@ -1151,6 +1154,7 @@ static void live_step(void)
                "(the port's guard)\n", G.live_steps);
     }
     if (v > G.max_speed) G.max_speed = v;
+    rumble_car_step(v);
     if (v > 0.0) G.dist += v * 0.01;
     if (G.car.road_wheels_q == 0) G.offroad_steps++;
     if (G.dump) fwrite(&G.car, 1, CAR_REPLAY_PREFIX, G.dump);
@@ -1196,6 +1200,45 @@ static void view_seek(long c)
 
 /* ONE 10 ms SIMULATION STEP: FUN_00443744 -> FUN_0045E525 for the one car,
  * frame n-1 -> n.  Returns 0 at the end of the capture (nothing stepped). */
+/* ---- the pad's rumble (the remaster's; rumble.h) -----------------------
+ * Fed once per step from the player's car; sent once per frame by the main
+ * loop, which knows when the race is held.  X (rally.cfg's extras) is
+ * defined further down. */
+static rumble_state g_rumble;
+static rumble_out   g_rumble_out;
+static float        g_rumble_gain;
+
+static void rumble_car_step(double speed)
+{
+    rumble_in in;
+    int k;
+    memset(&in, 0, sizeof in);
+    in.speed = speed > 0.0 ? (float)speed : 0.0f;
+    for (k = 0; k < 4; k++) {
+        in.susp[k] = G.car.susp[k];
+        in.susp_prev[k] = G.car.susp_prev[k];
+        in.cls[k] = SW0.surf.cls_a[k];
+    }
+    in.slip = G.car.zspddif;
+    in.impact = G.car.collision_peak_normal_speed;
+    in.airborne_all = G.car.front_airborne && G.car.drag_gate_q;
+    in.revs01 = G.car.maxrevs > 0.0f ? G.car.revs / G.car.maxrevs : 0.0f;
+    in.throttle = G.car.throttle > 32;
+    in.braking = G.car.brake > 32;
+    rumble_step(&g_rumble, &in, g_rumble_gain, &g_rumble_out);
+    if (getenv("RALLY_RUMBLE_LOG") && G.live_steps % 100 == 0)
+        printf("rumble: step %ld  %.1f m/s  cls %d %d %d %d  dsusp %.4f  "
+               "slip %.2f  hit %.2f  air %d  -> lo %.2f hi %.2f lt %.2f "
+               "rt %.2f\n", G.live_steps, in.speed, in.cls[0], in.cls[1],
+               in.cls[2], in.cls[3],
+               fabsf(in.susp[0] - in.susp_prev[0]) +
+               fabsf(in.susp[1] - in.susp_prev[1]) +
+               fabsf(in.susp[2] - in.susp_prev[2]) +
+               fabsf(in.susp[3] - in.susp_prev[3]),
+               in.slip, in.impact, in.airborne_all, g_rumble_out.lo,
+               g_rumble_out.hi, g_rumble_out.lt, g_rumble_out.rt);
+}
+
 static int step(void)
 {
     long n = G.frame + 1;
@@ -4009,6 +4052,7 @@ static void extras_resolve(const portcfg *pc, const options *o)
         X.rumble = 0; X.view_radius = 0; X.far_blur = 0; X.ssaa = 1;
         X.fxaa = 0; X.ssao = 0;
     }
+    g_rumble_gain = (float)X.rumble / 100.0f;
     printf("rally: extras: rumble %d%%, view radius %d%s, far blur %d, "
            "ssaa %dx, fxaa %d, ssao %d (strength %d)%s\n",
            X.rumble, X.view_radius, X.view_radius ? "" : " (the level's)",
@@ -4446,6 +4490,13 @@ static int race(options *op)
             S.race_tick = (held || !have_ct || !rep.have_race || C.feed == NULL)
                           ? NULL : car_sound_tick;
             S.world_tick = (S.race_tick && have_world) ? world_sound_tick : NULL;
+            /* the pad: silent whenever the race is held or not driven */
+            if (held || !G.live) {
+                rumble_reset(&g_rumble);
+                memset(&g_rumble_out, 0, sizeof g_rumble_out);
+            }
+            plat_pad_rumble(g_rumble_out.lo, g_rumble_out.hi,
+                            g_rumble_out.lt, g_rumble_out.rt);
         }
         {
             uint64_t t0 = plat_time_us(), t1;     /* TEMPORARY - freeze hunt */
@@ -4570,6 +4621,7 @@ static int race(options *op)
         if (G.halted) break;                   /* the guard */
     }
 
+    plat_pad_rumble(0.0f, 0.0f, 0.0f, 0.0f);      /* the race is over */
     printf("rally: %ld frames rendered, %ld steps run (%ld re-seeded), %ld "
            "step errors, last frame %ld\n", frames, G.steps_run, G.reseeds,
            G.step_errors, G.frame);

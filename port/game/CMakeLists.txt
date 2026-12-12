@@ -35,7 +35,7 @@ set(RALLY_SRC rally.c vfs.c vfs.h camview.c camview.h
                spray.c spray.h spray_draw.c spray_draw.h
                fireworks.c fireworks.h fireworks_draw.c fireworks_draw.h
                sun.c sun.h carshadow.c carshadow.h rplrec.c rplrec.h
-               portcfg.c portcfg.h)
+               portcfg.c portcfg.h rumble.c rumble.h)
 if(ANDROID)
   # SDLActivity loads libmain.so and calls its SDL_main (android_main.c, which
   # calls rally's main renamed).
