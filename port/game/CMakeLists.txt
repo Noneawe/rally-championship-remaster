@@ -19,7 +19,7 @@ if(RALLY_INTERP)
   set(RALLY_VM_SRC x86vm.c)
 endif()
 
-set(RALLY_SRC rally.c vfs.c vfs.h camview.c camview.h
+set(RALLY_SRC rally.c vfs.c vfs.h camview.c camview.h freecam.c freecam.h
                viewer_keys.h car_input.c car_input.h car_keys.h
                car_load.c car_load.h wear.c wear.h
                hud.c hud.h frontend.c frontend.h lexicon.c lexicon.h
@@ -105,3 +105,8 @@ add_test(NAME portcfg COMMAND portcfg_check)
 add_executable(rumble_check rumble_check.c rumble.c)
 target_link_libraries(rumble_check PRIVATE rally_c_flags m)
 add_test(NAME rumble COMMAND rumble_check)
+
+# the right stick's free camera: ctest -R freecam
+add_executable(freecam_check freecam_check.c freecam.c)
+target_link_libraries(freecam_check PRIVATE rally_c_flags m)
+add_test(NAME freecam COMMAND freecam_check)
