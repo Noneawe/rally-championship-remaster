@@ -1279,15 +1279,34 @@ static void alloc_tables(vm *v)
 
 /* 0x0046D4F1: the two id lists (0x707BCC, 0x707C6C, to a -1) as their records'
  * pointers (0x708E0C) at 0x70C0D2 / 0x70C19E, after 30 and 20 -1s */
+/* THE PORT'S GUARD: a list with no -1 among its own words (30 and 20 here,
+ * the room the copies have) is not one 0x0046D48A wrote: a ral.dat saved
+ * before anything filled 0x707BCC / 0x707C6C holds their image zeros, and the
+ * original's copy then runs on past the -1s into the car models' table at
+ * 0x70C24E (the car select shows no cars).  Such a list is left as the image
+ * has it. */
+static int id_list_ok(vm *v, uint32_t p, uint32_t room)
+{
+    uint32_t i;
+    for (i = 0; i < room; i++)
+        if (R(p + 4 * i) == 0xFFFFFFFFu) return 1;
+        else if (R(p + 4 * i) >= 0x40u) return 0;     /* not a car's id */
+    return 0;
+}
+
 static void id_lists(vm *v)
 {
     uint32_t i, p, q;
-    for (i = 0; i < 0x1E; i++) W(0x0070C0D2 + 4 * i, 0xFFFFFFFFu);
-    for (i = 0; i < 0x14; i++) W(0x0070C19E + 4 * i, 0xFFFFFFFFu);
-    for (p = 0x00707BCC, q = 0x0070C0D2; R(p) != 0xFFFFFFFFu; p += 4, q += 4)
-        W(q, R(0x00708E0C + 4 * R(p)));
-    for (p = 0x00707C6C, q = 0x0070C19E; R(p) != 0xFFFFFFFFu; p += 4, q += 4)
-        W(q, R(0x00708E0C + 4 * R(p)));
+    if (id_list_ok(v, 0x00707BCC, 0x1E)) {
+        for (i = 0; i < 0x1E; i++) W(0x0070C0D2 + 4 * i, 0xFFFFFFFFu);
+        for (p = 0x00707BCC, q = 0x0070C0D2; R(p) != 0xFFFFFFFFu; p += 4, q += 4)
+            W(q, R(0x00708E0C + 4 * R(p)));
+    }
+    if (id_list_ok(v, 0x00707C6C, 0x14)) {
+        for (i = 0; i < 0x14; i++) W(0x0070C19E + 4 * i, 0xFFFFFFFFu);
+        for (p = 0x00707C6C, q = 0x0070C19E; R(p) != 0xFFFFFFFFu; p += 4, q += 4)
+            W(q, R(0x00708E0C + 4 * R(p)));
+    }
 }
 
 /* 0x004A6696: var\ral.dat (0x523100) into 0x8E8550, "R5CI" version 0x50004,

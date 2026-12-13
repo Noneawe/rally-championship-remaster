@@ -541,6 +541,18 @@ static void f4029e0(const fde_services *s, uint32_t name, uint32_t buf, uint32_t
 static void f4a69bb(vm *v, const fde_services *s)
 {
     uint32_t at = A_BUF + 0x10, k, j;
+    /* THE PORT'S: 0x707BCC / 0x707C6C still as the image has them (zeros,
+     * nothing ran 0x0046D48A yet) are made from their pointer lists first,
+     * so the file never holds a list without its -1 (fe_logic.c id_lists) */
+    for (k = 0; k < 2; k++) {
+        const uint32_t out = k ? 0x00707C6Cu : 0x00707BCCu;
+        uint32_t list = k ? 0x0070C19Eu : 0x0070C0D2u, n = k ? 0x14u : 0x1Eu;
+        for (j = 0; j < n && R(out + 4u * j) != 0xFFFFFFFFu; j++) ;
+        if (j < n) continue;
+        for (j = 0; j < 0x28; j++) W(out + 4u * j, 0xFFFFFFFFu);
+        for (j = 0; R(list) != 0xFFFFFFFFu && j < n; list += 4, j++)
+            W(out + 4u * j, R(R(list)));
+    }
     zero_bytes(v, A_BUF, 0x10);
     W(A_BUF, 0x49433552);
     W(A_BUF + 8, 0x00050004);
