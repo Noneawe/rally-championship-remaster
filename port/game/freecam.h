@@ -10,6 +10,7 @@
 typedef struct freecam_state {
     float yaw;              /* radians, + looks right                        */
     float pitch;            /* radians, + looks / rises up                   */
+    int   inside;           /* the last step's view was an interior one      */
 } freecam_state;
 
 typedef struct freecam_in {
@@ -28,6 +29,11 @@ void freecam_step(freecam_state *s, const freecam_in *in, float dt);
 /* The view `rot` (world -> camera, camview.c's row-vector layout:
  * cam = (p - eye) . rot, element [r*4+c]) and `eye` turned by the state:
  * outside about `target` (the car), inside about the eye. */
+/* 1: turn about the eye (inside, or a camera farther than
+ * FREECAM_ORBIT_MAX from the car - a trackside one), 0: orbit the car.
+ * eye / target in world units, 16.16 metres. */
+#define FREECAM_ORBIT_MAX (25.0f * 65536.0f)
+int  freecam_head_turn(int interior, const float eye[3], const float target[3]);
 void freecam_apply(const freecam_state *s, int interior, const float target[3],
                    float eye[3], float rot[16]);
 

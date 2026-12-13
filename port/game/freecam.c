@@ -15,6 +15,7 @@
 void freecam_reset(freecam_state *s)
 {
     s->yaw = s->pitch = 0.0f;
+    s->inside = 0;
 }
 
 static float axis01(int v)
@@ -36,7 +37,10 @@ static float follow(float v, float target, float dt)
 {
     float tau = target != 0.0f ? TAU_GO : TAU_HOME;
     if (dt <= 0.0f) return v;
-    return v + (target - v) * (1.0f - expf(-dt / tau));
+    v += (target - v) * (1.0f - expf(-dt / tau));
+    /* home is exactly zero: the game's own view again (no denormal tail) */
+    if (target == 0.0f && fabsf(v) < 1e-4f) v = 0.0f;
+    return v;
 }
 
 void freecam_step(freecam_state *s, const freecam_in *in, float dt)
@@ -58,11 +62,27 @@ void freecam_step(freecam_state *s, const freecam_in *in, float dt)
     }
     s->yaw = follow(s->yaw, ty, dt);
     s->pitch = follow(s->pitch, tp, dt);
-    /* looking back from inside is the one turn past the head's limit */
-    if (!(in->present && in->look_back))
+    /* The targets are inside the limits, so the state eases back into them
+     * (looking back from inside is the one turn past the head's limit, and
+     * letting go of it must not jump).  Only going inside - a cut of the
+     * view anyway - puts the state within the head's limits at once. */
+    if (in->interior && !s->inside) {
         s->yaw = clampf(s->yaw, -ymax, ymax);
-    if (in->interior) s->pitch = clampf(s->pitch, -PITCH_IN, PITCH_IN);
-    else s->pitch = clampf(s->pitch, PITCH_OUT_MIN, PITCH_OUT_MAX);
+        s->pitch = clampf(s->pitch, -PITCH_IN, PITCH_IN);
+    }
+    s->inside = in->interior != 0;
+}
+
+int freecam_head_turn(int interior, const float eye[3], const float target[3])
+{
+    double d = 0.0;
+    int k;
+    if (interior) return 1;
+    for (k = 0; k < 3; k++) {
+        double e = (double)eye[k] - (double)target[k];
+        d += e * e;
+    }
+    return d > (double)FREECAM_ORBIT_MAX * (double)FREECAM_ORBIT_MAX;
 }
 
 /* ------------------------------------------------------------ the view */

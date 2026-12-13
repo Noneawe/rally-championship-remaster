@@ -82,6 +82,15 @@ static void finish(stage_view *v, const ral_mat4 *rot, const int32_t eye[3],
 
 static freecam_state g_free;
 static int g_free_on;
+static int g_turned;
+static float g_game_m[16];
+
+int camview_game_view_m(float m[16])
+{
+    if (!g_turned) return 0;
+    memcpy(m, g_game_m, sizeof g_game_m);
+    return 1;
+}
 
 void camview_set_free(const freecam_state *s)
 {
@@ -141,15 +150,23 @@ void camview_main(stage_view *v, int screen_w, int screen_h,
         int32_t ieye[3];
         int i;
         int interior = view == 2 || view == 3 || cam->interior;
-        if (rot_out) memcpy(rot_out, rot.m, sizeof rot.m);
+        /* the game's own view first: the sounds keep it (rot_out, and the
+         * world's sounds through camview_game_view_m) */
+        finish(v, &rot, cam->pos, screen_w, screen_h, cam->fishval, k, rot_out);
+        memcpy(g_game_m, v->m, sizeof g_game_m);
+        g_turned = 1;
+        /* the offset from the car in double: 16.16 positions pass 2^24 */
         for (i = 0; i < 3; i++) {
-            eye[i] = (float)cam->pos[i];
-            target[i] = (float)car->pos[i];
+            eye[i] = (float)((double)cam->pos[i] - (double)car->pos[i]);
+            target[i] = 0.0f;
         }
-        freecam_apply(&g_free, interior, target, eye, rot.m);
-        for (i = 0; i < 3; i++) ieye[i] = (int32_t)lrintf(eye[i]);
+        freecam_apply(&g_free, freecam_head_turn(interior, eye, target),
+                      target, eye, rot.m);
+        for (i = 0; i < 3; i++)
+            ieye[i] = (int32_t)((int64_t)car->pos[i] + llrintf(eye[i]));
         finish(v, &rot, ieye, screen_w, screen_h, cam->fishval, k, NULL);
     } else {
+        g_turned = 0;
         finish(v, &rot, cam->pos, screen_w, screen_h, cam->fishval, k, rot_out);
     }
     if (cam_yaw) *cam_yaw = (uint32_t)cam->yaw;              /* [0x005BA608] */

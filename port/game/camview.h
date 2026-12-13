@@ -47,6 +47,9 @@ void camview_set_free(const freecam_state *s);
 /* the yaw the free camera adds, as a binary angle in the sense of
  * cam->yaw, for the yaw billboards; 0 when off */
 uint32_t camview_free_yaw32(void);
+/* 1 and the last main view's matrix as the game built it (unturned), for
+ * the world's sounds; 0 when the free camera did not turn that view. */
+int camview_game_view_m(float m[16]);
 
 /* The mirror: the view, and the inset's rectangle in screen pixels (x, y,
  * w, h, top-down).  `slot` is the player, `layout` [0x005D6758], `panel` the

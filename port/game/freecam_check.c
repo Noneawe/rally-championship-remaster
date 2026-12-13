@@ -109,6 +109,40 @@ int main(void)
     freecam_reset(&s); s.yaw = -3.0f; freecam_step(&s, &in, DT);
     CHECK(s.yaw >= -2.0944f - 1e-4f);
 
+    /* look back released inside: eases, no jump to the head's limit */
+    freecam_reset(&s); in = stick(0, 0); in.interior = 1; in.look_back = 1;
+    run(&s, &in, 0.5f);
+    in.look_back = 0;
+    { float prev = s.yaw, worst = 0; int n;
+      for (n = 0; n < 60; n++) {
+          freecam_step(&s, &in, DT);
+          if (fabsf(s.yaw - prev) > worst) worst = fabsf(s.yaw - prev);
+          prev = s.yaw;
+      }
+      CHECK(worst < 0.45f);   /* the ease alone: 0.41; the old clamp: 1.05 */
+      CHECK(fabsf(s.yaw) < 0.05f); }
+
+    /* outside at half a turn, then the view goes inside: within the head's
+     * limit at once (the view itself cuts there) */
+    freecam_reset(&s); in = stick(32767, 0); run(&s, &in, 1.0f);
+    in.interior = 1; freecam_step(&s, &in, DT);
+    CHECK(fabsf(s.yaw) <= 2.0944f + 1e-4f);
+
+    /* the ease home settles to exactly zero (the game's own path again) */
+    freecam_reset(&s); s.yaw = 1.0f; s.pitch = 0.3f; in = stick(0, 0);
+    run(&s, &in, 3.0f);
+    CHECK(s.yaw == 0.0f && s.pitch == 0.0f);
+
+    /* a far camera (trackside, a replay's) turns about its eye: no orbit */
+    CHECK(freecam_head_turn(0, eye0, t) == 0);
+    { float far[3] = { t[0] + 80.0f * 65536.0f, t[1], t[2] };
+      float tt[3] = { t[0] * 65536.0f, t[1], t[2] };
+      far[0] = tt[0] + 80.0f * 65536.0f;
+      CHECK(freecam_head_turn(0, far, tt) == 1);
+      far[0] = tt[0] + 6.0f * 65536.0f;
+      CHECK(freecam_head_turn(0, far, tt) == 0);
+      CHECK(freecam_head_turn(1, far, tt) == 1); }
+
     /* stick up looks up, outside within its limits */
     freecam_reset(&s); in = stick(0, -32768); run(&s, &in, 1.0f);
     CHECK(s.pitch > 0.3f && s.pitch <= 0.6f + 1e-4f);

@@ -2819,6 +2819,8 @@ static void render(void)
     render_post(&v);
     /* the ambience hears from [0x0059F014] as the LAST view left it */
     memcpy(last_view_m, v.m, sizeof last_view_m);
+    /* the free camera turns the picture, not the ears (camview.h) */
+    camview_game_view_m(last_view_m);
     /* 0x00453C27, then 0x004538A4 - the engine's tick and its draw
      * pass (the falling rain and snow), then 0x004539C7, the cockpit and
      * the windscreen.  All before the mirror, which reaches none of it. */
