@@ -320,6 +320,12 @@ int plat_quit_requested(void) { return 0; }
 
 /* no pad, so the game takes the keyboard's arms only. */
 int plat_pad_read(plat_pad *p) { memset(p, 0, sizeof *p); return 0; }
+void plat_pad_rumble(float lo, float hi, float lt, float rt)
+{ (void)lo; (void)hi; (void)lt; (void)rt; }
+int plat_pad_has_trigger_rumble(void) { return 0; }
+void plat_gfx_extras(int ssaa, int msaa, int fxaa, int post)
+{ (void)ssaa; (void)msaa; (void)fxaa; (void)post; }
+void plat_gfx_post(const plat_post *p) { (void)p; }
 void plat_gfx_set_stream(int mode) { (void)mode; }
 void plat_gfx_set_tap(plat_gfx_tap_fn fn) { (void)fn; }  
 
@@ -438,6 +444,9 @@ void plat_mem_release(void *p, size_t bytes) { (void)bytes; free(p); }
 
 struct plat_thread { int unused; };
 struct plat_mutex  { int unused; };
+
+int  plat_par_workers(void) { return 1; }
+void plat_par_run(void (*fn)(void *ctx, int w), void *ctx) { fn(ctx, 0); }
 struct plat_event  { int set; };
 
 static plat_thread g_thread_stub;

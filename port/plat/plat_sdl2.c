@@ -86,6 +86,8 @@ static int            g_video_ok;     /* a real window and context exist */
 static int            g_audio_ok;
 static int            g_audio_clocked; /* plat_config.audio_clock: no device */
 static SDL_GameController *g_pad;  /* the pad, hot-plugged */
+static void rumble_send(uint16_t lo, uint16_t hi, uint16_t lt, uint16_t rt,
+                        int force);
 static const char    *g_app_name = "rally";
 
 /* present pacing (plat_video_set_vsync).  g_vsync is what the caller
@@ -302,6 +304,7 @@ void plat_shutdown(void)
 {
     plat_audio_close();
     if (g_pad) {
+        rumble_send(0, 0, 0, 0, 1);
         SDL_GameControllerClose(g_pad);
         g_pad = NULL;
     }
@@ -646,6 +649,59 @@ static void pad_attach(int index)
     g_pad = SDL_GameControllerOpen(index);
     plat_log("PLAT: pad=%s\n", g_pad ? SDL_GameControllerName(g_pad)
                                     : SDL_GetError());
+    if (g_pad)
+        plat_log("PLAT: pad rumble %s, trigger rumble %s\n",
+                 SDL_GameControllerHasRumble(g_pad) ? "yes" : "no",
+                 SDL_GameControllerHasRumbleTriggers(g_pad) ? "yes" : "no");
+}
+
+/* ---- rumble (the remaster's) -------------------------------------------
+ * Sent only when it changes, or every 50 ms while on, and never more often
+ * than every 60 ms: each call is a report over Bluetooth.  The duration (150 ms) makes the pad fall silent on its own
+ * if the game stops calling - a hang, a breakpoint. */
+static int      g_focus = 1;
+static uint16_t g_rumble_sent[4];
+static uint32_t g_rumble_ms;
+
+static void rumble_send(uint16_t lo, uint16_t hi, uint16_t lt, uint16_t rt,
+                        int force)
+{
+    uint32_t now = SDL_GetTicks();
+    int on = lo || hi || lt || rt;
+    int same = lo == g_rumble_sent[0] && hi == g_rumble_sent[1] &&
+               lt == g_rumble_sent[2] && rt == g_rumble_sent[3];
+    if (!g_pad) return;
+    if (!force && same && (!on || now - g_rumble_ms < 50u)) return;
+    /* never faster than ~16 Hz: an Xbox pad on its Bluetooth LE firmware
+     * (5.x) QUEUES rumble reports sent faster than 20 Hz, and a queue that
+     * keeps growing never plays - the motors stop for good, past the game,
+     * until the pad is powered off */
+    if (!force && now - g_rumble_ms < 60u) return;
+    SDL_GameControllerRumble(g_pad, lo, hi, on ? 150u : 0u);
+    if (SDL_GameControllerHasRumbleTriggers(g_pad))
+        SDL_GameControllerRumbleTriggers(g_pad, lt, rt, on ? 150u : 0u);
+    g_rumble_sent[0] = lo; g_rumble_sent[1] = hi;
+    g_rumble_sent[2] = lt; g_rumble_sent[3] = rt;
+    g_rumble_ms = now;
+}
+
+static uint16_t rumble_u16(float v)
+{
+    if (!(v > 0.0f)) return 0;          /* also NaN */
+    if (v >= 1.0f) return 0xFFFFu;
+    return (uint16_t)(v * 65535.0f);
+}
+
+void plat_pad_rumble(float lo, float hi, float lt, float rt)
+{
+    if (!g_focus) lo = hi = lt = rt = 0.0f;
+    rumble_send(rumble_u16(lo), rumble_u16(hi), rumble_u16(lt),
+                rumble_u16(rt), 0);
+}
+
+int plat_pad_has_trigger_rumble(void)
+{
+    return g_pad && SDL_GameControllerHasRumbleTriggers(g_pad);
 }
 
 static void pad_detach(SDL_JoystickID id)
@@ -656,6 +712,7 @@ static void pad_detach(SDL_JoystickID id)
         return;
     SDL_GameControllerClose(g_pad);
     g_pad = NULL;
+    memset(g_rumble_sent, 0, sizeof g_rumble_sent);  /* a new pad starts off */
     plat_log("PLAT: pad removed\n");
     for (i = 0; i < SDL_NumJoysticks() && !g_pad; i++) pad_attach(i);
 }
@@ -747,6 +804,11 @@ void plat_input_poll(void)
                    (ev.type == SDL_CONTROLLERAXISMOTION &&
                     (ev.caxis.value > 16000 || ev.caxis.value < -16000)))) {
             g_real_pad = 1;      /* a phone's virtual "pad" device never does this */
+        } else if (ev.type == SDL_WINDOWEVENT &&
+                   (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+                    ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED)) {
+            g_focus = ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED;
+            if (!g_focus) rumble_send(0, 0, 0, 0, 1);
         } else if (ev.type == SDL_CONTROLLERDEVICEADDED) {
             pad_attach(ev.cdevice.which);
         } else if (ev.type == SDL_CONTROLLERDEVICEREMOVED) {
@@ -1211,6 +1273,61 @@ void plat_thread_join(plat_thread *th)
         SDL_WaitThread(th->t, NULL);
     }
     free(th);
+}
+
+/* ---- the remaster's worker pool (plat_par_*) ---------------------------- */
+#define PLAT_PAR_MAX 16
+static int        g_par_n;                       /* 0: not started yet */
+static SDL_sem   *g_par_go[PLAT_PAR_MAX], *g_par_done;
+static void     (*g_par_fn)(void *, int);
+static void      *g_par_ctx;
+
+static int par_thread(void *p)
+{
+    int w = (int)(intptr_t)p;
+    for (;;) {
+        SDL_SemWait(g_par_go[w]);
+        g_par_fn(g_par_ctx, w);
+        SDL_SemPost(g_par_done);
+    }
+    return 0;
+}
+
+int plat_par_workers(void)
+{
+    if (g_par_n == 0) {
+        const char *e = getenv("RALLY_THREADS");
+        int n = e ? atoi(e) : SDL_GetCPUCount() - 2;    /* leave the GL and
+                                                           audio threads one */
+        int w;
+        if (n < 1) n = 1;
+        if (n > PLAT_PAR_MAX) n = PLAT_PAR_MAX;
+        g_par_n = 1;
+        if (n > 1 && (g_par_done = SDL_CreateSemaphore(0)) != NULL) {
+            for (w = 1; w < n; w++) {
+                SDL_Thread *t;
+                g_par_go[w] = SDL_CreateSemaphore(0);
+                t = g_par_go[w] ? SDL_CreateThread(par_thread, "par",
+                                                   (void *)(intptr_t)w) : NULL;
+                if (!t) break;
+                SDL_DetachThread(t);
+                g_par_n = w + 1;
+            }
+        }
+        plat_log("PLAT: %d worker thread%s for the stage\n", g_par_n,
+                 g_par_n == 1 ? "" : "s");
+    }
+    return g_par_n;
+}
+
+void plat_par_run(void (*fn)(void *ctx, int w), void *ctx)
+{
+    int w, n = plat_par_workers();
+    g_par_fn = fn;
+    g_par_ctx = ctx;
+    for (w = 1; w < n; w++) SDL_SemPost(g_par_go[w]);
+    fn(ctx, 0);
+    for (w = 1; w < n; w++) SDL_SemWait(g_par_done);
 }
 
 struct plat_mutex { SDL_mutex *m; };

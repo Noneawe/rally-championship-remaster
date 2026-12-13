@@ -35,7 +35,7 @@ set(RALLY_SRC rally.c vfs.c vfs.h camview.c camview.h
                spray.c spray.h spray_draw.c spray_draw.h
                fireworks.c fireworks.h fireworks_draw.c fireworks_draw.h
                sun.c sun.h carshadow.c carshadow.h rplrec.c rplrec.h
-               portcfg.c portcfg.h)
+               portcfg.c portcfg.h rumble.c rumble.h)
 if(ANDROID)
   # SDLActivity loads libmain.so and calls its SDL_main (android_main.c, which
   # calls rally's main renamed).
@@ -95,3 +95,13 @@ target_link_libraries(rally PRIVATE rally_simload rally_objscene rally_stage
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   set_source_files_properties(wipers.c PROPERTIES COMPILE_OPTIONS -frounding-math)
 endif()
+
+# rally.cfg's settings: ctest -R portcfg
+add_executable(portcfg_check portcfg_check.c portcfg.c)
+target_link_libraries(portcfg_check PRIVATE rally_c_flags)
+add_test(NAME portcfg COMMAND portcfg_check)
+
+# the pad's rumble model: ctest -R rumble
+add_executable(rumble_check rumble_check.c rumble.c)
+target_link_libraries(rumble_check PRIVATE rally_c_flags m)
+add_test(NAME rumble COMMAND rumble_check)

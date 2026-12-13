@@ -112,6 +112,13 @@
 #include "frontend.h"
 #include "arcade.h"
 #include "portcfg.h"
+#include "rumble.h"
+
+static void rumble_car_step(double speed);   /* the pad, below */
+/* the remaster's extras as this run uses them: rally.cfg, then the flags,
+ * then --classic over everything (extras_resolve).  Read by the race, the
+ * renderer and the pad. */
+static portcfg X;
 #include "carshadow.h"
 #include "rplrec.h"
 
@@ -178,6 +185,10 @@ typedef struct {
     int         no_record;         /* --no-record: the menus' race writes none  */
     int         unlock_a8;         /* --unlock-a8: [0x70CC34] = 1    */
     int         hd_textures;       /* --[no-]hd-textures: -1 = rally.cfg's  */
+    /* the remaster's extras: -1 = rally.cfg's (portcfg.h) */
+    int         x_rumble, x_view_radius, x_far_blur, x_ssaa, x_msaa, x_fxaa, x_ssao,
+                x_ssao_strength;
+    int         classic;           /* --classic: every extra off             */
     int         no_quit_confirm;   /* --no-quit-confirm: the original's quit */
     int         quit_confirm;      /* --quit-confirm: the guard in a script  */
     int         car_atlas;         /* --car-atlas: the cars' plates in one */
@@ -328,6 +339,7 @@ static struct {
     /* what a live run measures (guardrail 4: instability is a finding) */
     long        nan_step, offroad_steps, d4b3_due, d4b3_ran;
     double      max_speed, dist;
+    int32_t     radius_level;  /* the level's own radius, before view_radius */
     /* a non-finite car value STOPS the run (the port's guard, not
      * the original's: it never drives the set pieces where this happens,
      * Stepping on would index tables
@@ -1147,6 +1159,7 @@ static void live_step(void)
                "(the port's guard)\n", G.live_steps);
     }
     if (v > G.max_speed) G.max_speed = v;
+    rumble_car_step(v);
     if (v > 0.0) G.dist += v * 0.01;
     if (G.car.road_wheels_q == 0) G.offroad_steps++;
     if (G.dump) fwrite(&G.car, 1, CAR_REPLAY_PREFIX, G.dump);
@@ -1192,6 +1205,45 @@ static void view_seek(long c)
 
 /* ONE 10 ms SIMULATION STEP: FUN_00443744 -> FUN_0045E525 for the one car,
  * frame n-1 -> n.  Returns 0 at the end of the capture (nothing stepped). */
+/* ---- the pad's rumble (the remaster's; rumble.h) -----------------------
+ * Fed once per step from the player's car; sent once per frame by the main
+ * loop, which knows when the race is held.  X (rally.cfg's extras) is
+ * defined further down. */
+static rumble_state g_rumble;
+static rumble_out   g_rumble_out;
+static float        g_rumble_gain;
+
+static void rumble_car_step(double speed)
+{
+    rumble_in in;
+    int k;
+    memset(&in, 0, sizeof in);
+    in.speed = speed > 0.0 ? (float)speed : 0.0f;
+    for (k = 0; k < 4; k++) {
+        in.susp[k] = G.car.susp[k];
+        in.susp_prev[k] = G.car.susp_prev[k];
+        in.cls[k] = SW0.surf.cls_a[k];
+    }
+    in.slip = G.car.zspddif;
+    in.impact = G.car.collision_peak_normal_speed;
+    in.airborne_all = G.car.front_airborne && G.car.drag_gate_q;
+    in.revs01 = G.car.maxrevs > 0.0f ? G.car.revs / G.car.maxrevs : 0.0f;
+    in.throttle = G.car.throttle > 32;
+    in.braking = G.car.brake > 32;
+    rumble_step(&g_rumble, &in, g_rumble_gain, &g_rumble_out);
+    if (getenv("RALLY_RUMBLE_LOG") && G.live_steps % 100 == 0)
+        printf("rumble: step %ld  %.1f m/s  cls %d %d %d %d  dsusp %.4f  "
+               "slip %.2f  hit %.2f  air %d  -> lo %.2f hi %.2f lt %.2f "
+               "rt %.2f\n", G.live_steps, in.speed, in.cls[0], in.cls[1],
+               in.cls[2], in.cls[3],
+               fabsf(in.susp[0] - in.susp_prev[0]) +
+               fabsf(in.susp[1] - in.susp_prev[1]) +
+               fabsf(in.susp[2] - in.susp_prev[2]) +
+               fabsf(in.susp[3] - in.susp_prev[3]),
+               in.slip, in.impact, in.airborne_all, g_rumble_out.lo,
+               g_rumble_out.hi, g_rumble_out.lt, g_rumble_out.rt);
+}
+
 static int step(void)
 {
     long n = G.frame + 1;
@@ -2501,6 +2553,32 @@ static void sun_glare_pass(void)
 }
 
 /* 0x00453C27 + 0x004538A4 + 0x004539C7, for the main view */
+/* the remaster's post passes (plat.h's plat_post): the far blur over what
+ * a farther view_radius added, and the ambient occlusion.  After the 3D
+ * scene, before the windscreen, the mirror and the HUD. */
+static void render_post(const stage_view *v)
+{
+    plat_post p;
+    float dscale = stage_depth_scale(v->radius, v->detail);
+    memset(&p, 0, sizeof p);
+    if (!(dscale > 0.0f)) return;
+    p.depth_world = 1.0f / (dscale * 65536.0f);
+    if (X.far_blur > 0 && G.radius > G.radius_level) {
+        p.far_start = (float)(G.radius_level * 32) * 0.7f / p.depth_world;
+        p.far_end   = (float)(G.radius * 32) * 0.9f / p.depth_world;
+        p.far_blur  = (float)X.far_blur / 100.0f;
+    }
+    if (X.ssao && X.ssao_strength > 0) {
+        p.ssao        = (float)X.ssao_strength / 100.0f;
+        p.ssao_radius = 1.5f;                       /* world units: metres */
+        p.ssao_fade   = 150.0f / p.depth_world;
+        p.proj_px     = v->focal;
+        p.centre_x    = v->centre_x;
+        p.centre_y    = v->centre_y;
+    }
+    plat_gfx_post(&p);
+}
+
 static void render_engine(const stage_view *v)
 {
     const sim_camera *cam = &G.camx.cam;
@@ -2659,12 +2737,17 @@ static void render(void)
      * [0x006CD308] / [0x006CD310] (stage.h, FUN_004365A6) - so it is rebuilt
      * where the car is.  THE PORT'S READING: when the original rebuilds it
      * has not been read; on 44 of 48 levels the blend changes nothing. */
-    stage_fog_build(&fog, &stg.ld, stg.have_ld, G.radius,
+    stage_fog_build(&fog, &stg.ld, stg.have_ld, G.radius, G.radius_level,
                     G.car.pos[0], G.car.pos[2]);
     /* the original's camera, 0x00436D04 / 0x00436E4C (camview.h). */
     camview_main(&v, G.w, G.h, &G.camx.cam, &G.car, &G.camk, NULL, NULL,
                  rep.have_race ? rep.race.snd_view.rot : NULL);
     v.radius = G.radius;
+    v.cell_cull = G.radius > G.radius_level && !getenv("RALLY_NO_CELL_CULL");
+    v.parallel  = G.radius > G.radius_level && !getenv("RALLY_NO_PARALLEL");
+    v.obj_min_px = (G.radius > G.radius_level && !getenv("RALLY_ALL_OBJECTS"))
+                   ? 2.0f * (G.h > 1080 ? (float)G.h / 1080.0f : 1.0f) : 0.0f;
+    /* two pixels of a 1080-line picture: the same size on any screen */
     v.fog = &fog;
     if (!G.day_ramp) stage_view_shade_ld(&v, &stg.ld, stg.have_ld);
     stage_lit_all(&v);
@@ -2688,6 +2771,7 @@ static void render(void)
     }
     render_scene(&v, 0);
     rt_mark(RT_CARS);
+    render_post(&v);
     /* the ambience hears from [0x0059F014] as the LAST view left it */
     memcpy(last_view_m, v.m, sizeof last_view_m);
     /* 0x00453C27, then 0x004538A4 - the engine's tick and its draw
@@ -3246,11 +3330,22 @@ static void load(const options *o)
         int pr = stg.have_ld ? (int)ld_dw(&stg.ld, 0x1fd4 + 4 * (unsigned)pidx) : 0;
         G.radius = o->radius > 0 ? o->radius : pr;
         if (G.radius < 1) G.radius = 1;
+        /* the remaster's view_radius: farther than the level's, never
+         * nearer (0 = the level's own) */
+        /* the level's own (or the forced radius, if nearer): what the fog
+         * and the sky were made for */
+        G.radius_level = pr < 1 ? 1 : pr;
+        if (G.radius_level > G.radius) G.radius_level = G.radius;
+        if (G.radius_level > STAGE_RADIUS_ORIG_MAX)
+            G.radius_level = STAGE_RADIUS_ORIG_MAX;
+        if (o->radius <= 0 && X.view_radius > G.radius) G.radius = X.view_radius;
         if (G.radius > STAGE_RADIUS_MAX) G.radius = STAGE_RADIUS_MAX;
         printf("rally: draw radius %d cells (level preset %d: R %d)%s\n",
                G.radius, pidx, pr, o->radius > 0 ? " - forced by --radius" : "");
     }
-    objscene_backdrop_params(&G.bg, &stg.ld, stg.have_ld, G.radius, 0);
+    /* the sky stays where the level put it: the original radius (a
+     * farther view_radius only draws more ground in front of it) */
+    objscene_backdrop_params(&G.bg, &stg.ld, stg.have_ld, G.radius_level, 0);
     /* LOCALDAT +0x600 / +0x60c, the shade ramp's ends: RALLY_DAY_RAMP keeps
      * the black -> white identity ramp the port drew every stage with, and
      * with it the old object shade and no headlights - the A/B. */
@@ -3662,8 +3757,21 @@ static void usage(void)
         "  --user-dir DIR      where var\\ and savedata\\ are read and written\n"
         "                      (default: the working directory; a file not\n"
         "                      there is read from the install's own var\\)\n"
+        );
+    /* split: C99 promises string literals of 4,095 characters, no more */
+    fprintf(stderr,
         "  --hd-textures       HD TEXTURES on for this run (rally.cfg's\n"
         "                      hd_textures=1 keeps it on); --no-hd-textures off\n"
+        "  --rumble N          pad rumble 0..100 %% (rally.cfg rumble=, default 70)\n"
+        "  --view-radius R     draw radius in cells, 0 = the level's, up to 224\n"
+        "                      (rally.cfg view_radius=, default 0; --radius wins)\n"
+        "  --far-blur N        blur past the original's distance, 0..100 (default 0)\n"
+        "  --ssaa N            supersampling 1..3 (rally.cfg ssaa=, default 1)\n"
+        "  --msaa N            multisampling 0..8 (rally.cfg msaa=, default 0)\n"
+        "  --fxaa, --no-fxaa   FXAA on the output (default off)\n"
+        "  --ssao, --no-ssao   ambient occlusion (default off)\n"
+        "  --ssao-strength N   0..100 (default 50)\n"
+        "  --classic           every extra above off: the remaster as released\n"
         "  --no-save           write nothing (a --menu-keys script writes only\n"
         "                      with --user-dir)\n"
         "  --no-quit-confirm   the main menu quits at once, as the original's\n"
@@ -3753,6 +3861,8 @@ static int parse(int argc, char **argv, options *o)
     else o->assets_given = 1;
     o->fullscreen = -1;
     o->hd_textures = -1;
+    o->x_rumble = o->x_view_radius = o->x_far_blur = o->x_ssaa = o->x_msaa = -1;
+    o->x_fxaa = o->x_ssao = o->x_ssao_strength = -1;
     o->stage = "LEVEL33";
     o->finish = -1;
     o->carparts = -1;                 /* a new career's: 0x00482FE1 */
@@ -3773,6 +3883,12 @@ static int parse(int argc, char **argv, options *o)
         const char *a = argv[i], *v = (i + 1 < argc) ? argv[i + 1] : NULL;
 #define ARG(name) (strcmp(a, name) == 0 && v && (++i, 1))
         if (ARG("--assets")) { o->assets = v; o->assets_given = 1; }
+        else if (ARG("--rumble")) o->x_rumble = atoi(v);
+        else if (ARG("--view-radius")) o->x_view_radius = atoi(v);
+        else if (ARG("--far-blur")) o->x_far_blur = atoi(v);
+        else if (ARG("--ssaa")) o->x_ssaa = atoi(v);
+        else if (ARG("--msaa")) o->x_msaa = atoi(v);
+        else if (ARG("--ssao-strength")) o->x_ssao_strength = atoi(v);
         else if (ARG("--image")) o->image = v;
         else if (ARG("--stage")) { o->stage = v; o->stage_given = 1; }
         else if (ARG("--finish")) { o->finish = atol(v); o->stage_given = 1; }
@@ -3864,6 +3980,11 @@ static int parse(int argc, char **argv, options *o)
         else if (strcmp(a, "--unlock-a8") == 0) o->unlock_a8 = 1;       
         else if (strcmp(a, "--hd-textures") == 0) o->hd_textures = 1;   
         else if (strcmp(a, "--no-hd-textures") == 0) o->hd_textures = 0;
+        else if (strcmp(a, "--classic") == 0) o->classic = 1;
+        else if (strcmp(a, "--fxaa") == 0) o->x_fxaa = 1;
+        else if (strcmp(a, "--no-fxaa") == 0) o->x_fxaa = 0;
+        else if (strcmp(a, "--ssao") == 0) o->x_ssao = 1;
+        else if (strcmp(a, "--no-ssao") == 0) o->x_ssao = 0;
         else if (strcmp(a, "--no-quit-confirm") == 0) o->no_quit_confirm = 1;
         else if (strcmp(a, "--quit-confirm") == 0) o->quit_confirm = 1;
         else if (strcmp(a, "--pad-nintendo") == 0) pad_nintendo = 1;
@@ -3958,6 +4079,37 @@ static int menus(options *op);
  * launcher's copy of car+0x088 and the top speed (0x00481518..). */
 static fe_result g_result;
 
+
+static int clamp_opt(int v, int lo, int hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+static void extras_resolve(const portcfg *pc, const options *o)
+{
+    X = *pc;
+    if (o->x_rumble >= 0) X.rumble = clamp_opt(o->x_rumble, 0, 100);
+    if (o->x_view_radius >= 0)
+        X.view_radius = clamp_opt(o->x_view_radius, 0, PORTCFG_RADIUS_MAX);
+    if (o->x_far_blur >= 0) X.far_blur = clamp_opt(o->x_far_blur, 0, 100);
+    if (o->x_ssaa >= 0) X.ssaa = clamp_opt(o->x_ssaa, 1, 3);
+    if (o->x_msaa >= 0) X.msaa = clamp_opt(o->x_msaa, 0, 8);
+    if (o->x_fxaa >= 0) X.fxaa = o->x_fxaa != 0;
+    if (o->x_ssao >= 0) X.ssao = o->x_ssao != 0;
+    if (o->x_ssao_strength >= 0)
+        X.ssao_strength = clamp_opt(o->x_ssao_strength, 0, 100);
+    if (o->classic) {
+        X.rumble = 0; X.view_radius = 0; X.far_blur = 0; X.ssaa = 1;
+        X.msaa = 0; X.fxaa = 0; X.ssao = 0;
+    }
+    g_rumble_gain = (float)X.rumble / 100.0f;
+    printf("rally: extras: rumble %d%%, view radius %d%s, far blur %d, "
+           "ssaa %dx, msaa %d, fxaa %d, ssao %d (strength %d)%s\n",
+           X.rumble, X.view_radius, X.view_radius ? "" : " (the level's)",
+           X.far_blur, X.ssaa, X.msaa, X.fxaa, X.ssao, X.ssao_strength,
+           o->classic ? " - --classic" : "");
+}
+
 int main(int argc, char **argv)
 {
     options o;
@@ -3998,6 +4150,7 @@ int main(int argc, char **argv)
         portcfg pc;
         portcfg_load(&pc, o.user_dir);
         if (o.hd_textures >= 0) pc.hd_textures = o.hd_textures;
+        extras_resolve(&pc, &o);
         if (!pack && pc.hd_textures) pack = "hd";
         car_input_set_curve(pc.pad_curve);           /* 100 = linear */
         if (pc.pad_curve != 100) printf("rally: pad steering curve %d%%\n", pc.pad_curve);
@@ -4038,6 +4191,7 @@ int main(int argc, char **argv)
      * which is what the gate relies on. */
     if (o.window) {
         plat_video_set_vsync(!o.no_vsync);
+        plat_gfx_extras(X.ssaa, X.msaa, X.fxaa, X.far_blur > 0 || X.ssao);
         plat_video_set_mode(o.w, o.h, 32, o.fullscreen);
         G.video = plat_video_ok();
         if (!G.video) fprintf(stderr, "rally: no drawable surface - running "
@@ -4387,6 +4541,13 @@ static int race(options *op)
             S.race_tick = (held || !have_ct || !rep.have_race || C.feed == NULL)
                           ? NULL : car_sound_tick;
             S.world_tick = (S.race_tick && have_world) ? world_sound_tick : NULL;
+            /* the pad: silent whenever the race is held or not driven */
+            if (held || !G.live) {
+                rumble_reset(&g_rumble);
+                memset(&g_rumble_out, 0, sizeof g_rumble_out);
+            }
+            plat_pad_rumble(g_rumble_out.lo, g_rumble_out.hi,
+                            g_rumble_out.lt, g_rumble_out.rt);
         }
         {
             uint64_t t0 = plat_time_us(), t1;     /* TEMPORARY - freeze hunt */
@@ -4511,6 +4672,7 @@ static int race(options *op)
         if (G.halted) break;                   /* the guard */
     }
 
+    plat_pad_rumble(0.0f, 0.0f, 0.0f, 0.0f);      /* the race is over */
     printf("rally: %ld frames rendered, %ld steps run (%ld re-seeded), %ld "
            "step errors, last frame %ld\n", frames, G.steps_run, G.reseeds,
            G.step_errors, G.frame);

@@ -514,6 +514,36 @@ typedef struct plat_pad {
 
 /* The pad as of the last plat_input_poll.  Returns p->present. */
 int  plat_pad_read(plat_pad *p);
+
+/* The remaster's rumble (the original had none): the two body motors (lo
+ * the heavy one, hi the light one) and the triggers', each 0..1.  Holds
+ * until the next call; all zero is off.  Silent while the window has no
+ * focus.  A pad without motors, or triggers without their own, ignores what
+ * it cannot do.  plat_pad_has_trigger_rumble: 1 if the triggers have. */
+void plat_pad_rumble(float lo, float hi, float lt, float rt);
+int  plat_pad_has_trigger_rumble(void);
+
+/* ---- the remaster's picture extras (plat_gl_post.inc) -----------------
+ * plat_gfx_extras: once, before the first frame.  ssaa 1..3 draws the frame
+ * that many times larger and scales it down; msaa 2..8 multisamples the 3D
+ * scene (resolved before the post passes); fxaa smooths the result; post
+ * enables plat_gfx_post.  Off (1, 0, 0) is the picture as it always was.
+ * Desktop GL only: other backends ignore them. */
+void plat_gfx_extras(int ssaa, int msaa, int fxaa, int post);
+
+/* Called after the 3D scene, before the HUD.  Depths are window depths,
+ * 0..1, which the engine makes linear: depth * depth_world = distance. */
+typedef struct plat_post {
+    float far_start, far_end;   /* the far blur's ramp, window depth        */
+    float far_blur;             /* 0..1, 0 off                              */
+    float ssao;                 /* ambient occlusion strength 0..1, 0 off   */
+    float ssao_radius;          /* its reach, world units                   */
+    float ssao_fade;            /* window depth past which it is gone       */
+    float depth_world;          /* world units per unit of window depth     */
+    float proj_px;              /* the camera's focal length, game pixels   */
+    float centre_x, centre_y;   /* its centre on the screen, game pixels    */
+} plat_post;
+void plat_gfx_post(const plat_post *p);
 /* ---- 8. file ----------------------------------------------------------- */
 /* Thin on purpose: the game does its own buffering, and every asset path
  * already goes through vfs_resolve_path (0x00402FEB), which stays ABOVE this
@@ -570,6 +600,15 @@ plat_mutex  *plat_mutex_create(void);
 void         plat_mutex_lock(plat_mutex *m);
 void         plat_mutex_unlock(plat_mutex *m);
 void         plat_mutex_destroy(plat_mutex *m);
+
+/* The remaster's: a pool of worker threads for one job at a time, started
+ * the first time it is asked for.  plat_par_workers: how many run a job, the
+ * caller included (1: there is no pool, plat_par_run calls fn once).
+ * plat_par_run: fn(ctx, w) on every worker, w = 0..workers-1, 0 being the
+ * caller; returns when all of them have.  One job at a time, from one thread.
+ * RALLY_THREADS=n sets the count (1 turns the pool off). */
+int          plat_par_workers(void);
+void         plat_par_run(void (*fn)(void *ctx, int w), void *ctx);
 plat_event  *plat_event_create(void);
 void         plat_event_set(plat_event *e);
 int          plat_event_wait(plat_event *e, int timeout_ms);
