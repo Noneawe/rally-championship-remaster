@@ -27,6 +27,7 @@
 
 #include "camera.h"
 #include "stage.h"
+#include "freecam.h"
 
 /* The main view.  Runs views 1-2's lean filter (it writes cam->lean), so call
  * it once per rendered frame.  cam_yaw / cam_extra_yaw are [0x005BA608] and
@@ -38,6 +39,14 @@ void camview_main(stage_view *v, int screen_w, int screen_h,
                   sim_camera *cam, const car_state *car,
                   const sim_camera_consts *k,
                   uint32_t *cam_yaw, uint32_t *cam_extra_yaw, float *rot_out);
+
+/* THE REMASTER'S: the free camera (freecam.h) turns the MAIN view only -
+ * never the mirror - from the next camview_main on; NULL turns it off.  The
+ * sounds keep the game's view (rot_out is the unturned rotation). */
+void camview_set_free(const freecam_state *s);
+/* the yaw the free camera adds, as a binary angle in the sense of
+ * cam->yaw, for the yaw billboards; 0 when off */
+uint32_t camview_free_yaw32(void);
 
 /* The mirror: the view, and the inset's rectangle in screen pixels (x, y,
  * w, h, top-down).  `slot` is the player, `layout` [0x005D6758], `panel` the

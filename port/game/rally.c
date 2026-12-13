@@ -2175,6 +2175,49 @@ static void shadows_draw(const stage_view *v)
     plat_gfx_state_restore(&saved);
 }
 
+/* THE REMASTER'S free camera (freecam.h): the right stick, once per drawn
+ * frame, render side only.  RALLY_FREECAM="yaw,pitch" (degrees) holds the
+ * view there instead - a test hook for the headless captures. */
+static void free_camera_frame(void)
+{
+    static freecam_state fc;
+    static uint64_t last;
+    static int env = -1;
+    static float env_yaw, env_pitch;
+    uint64_t now = plat_time_us();
+    float dt = last ? (float)(now - last) / 1e6f : 0.0f;
+    freecam_in in;
+    plat_pad p;
+
+    last = now;
+    if (env < 0) {
+        const char *e = getenv("RALLY_FREECAM");
+        env = e && sscanf(e, "%f,%f", &env_yaw, &env_pitch) >= 1;
+    }
+    if (env) {
+        fc.yaw = env_yaw * 0.017453293f;
+        fc.pitch = env_pitch * 0.017453293f;
+        camview_set_free(&fc);
+        return;
+    }
+    if (!X.free_camera || !G.video) {
+        freecam_reset(&fc);
+        camview_set_free(NULL);
+        return;
+    }
+    if (dt > 0.1f) dt = 0.1f;
+    memset(&in, 0, sizeof in);
+    if (plat_pad_read(&p)) {
+        in.present = 1;
+        in.rx = p.rx;
+        in.ry = p.ry;
+        in.look_back = (p.buttons & PLAT_PAD_RSTICK) != 0;
+    }
+    in.interior = G.camx.cam.view == 2 || G.camx.cam.view == 3;
+    freecam_step(&fc, &in, dt);
+    camview_set_free(&fc);
+}
+
 static void render_scene(const stage_view *v, int mirror)
 {
     stage_stats st;
@@ -2186,6 +2229,7 @@ static void render_scene(const stage_view *v, int mirror)
      * billboards - not recovered from the matrix, which pitches now. */
     G.ocam.cam_yaw = (unsigned)cam->yaw;
     G.ocam.cam_extra_yaw = (unsigned)cam->vyaw;
+    if (!mirror) G.ocam.cam_yaw += camview_free_yaw32();   /* the remaster's */
     plat_gfx_set_state(PLAT_RS_ZTEST, 1u);
     /* THE SKY DRAW IS THE CLEAR: FUN_0045343E draws object type 1
      * first, under ZFUNC = ALWAYS with the depth write on, and 0x0044C4BA
@@ -2739,6 +2783,7 @@ static void render(void)
      * has not been read; on 44 of 48 levels the blend changes nothing. */
     stage_fog_build(&fog, &stg.ld, stg.have_ld, G.radius, G.radius_level,
                     G.car.pos[0], G.car.pos[2]);
+    free_camera_frame();
     /* the original's camera, 0x00436D04 / 0x00436E4C (camview.h). */
     camview_main(&v, G.w, G.h, &G.camx.cam, &G.car, &G.camk, NULL, NULL,
                  rep.have_race ? rep.race.snd_view.rot : NULL);
