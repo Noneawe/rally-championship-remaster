@@ -17,6 +17,7 @@ typedef struct portcfg {
     int fxaa;                   /* FXAA on the output, 0 / 1                 */
     int ssao;                   /* ambient occlusion, 0 / 1                  */
     int ssao_strength;          /* its strength, 0..100                      */
+    int free_camera;            /* right stick looks around, 0 / 1 (freecam.h) */
 } portcfg;
 
 #define PORTCFG_RADIUS_MAX 224

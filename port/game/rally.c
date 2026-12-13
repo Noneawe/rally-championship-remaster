@@ -187,7 +187,7 @@ typedef struct {
     int         hd_textures;       /* --[no-]hd-textures: -1 = rally.cfg's  */
     /* the remaster's extras: -1 = rally.cfg's (portcfg.h) */
     int         x_rumble, x_view_radius, x_far_blur, x_ssaa, x_msaa, x_fxaa, x_ssao,
-                x_ssao_strength;
+                x_ssao_strength, x_free_camera;
     int         classic;           /* --classic: every extra off             */
     int         no_quit_confirm;   /* --no-quit-confirm: the original's quit */
     int         quit_confirm;      /* --quit-confirm: the guard in a script  */
@@ -3771,6 +3771,7 @@ static void usage(void)
         "  --fxaa, --no-fxaa   FXAA on the output (default off)\n"
         "  --ssao, --no-ssao   ambient occlusion (default off)\n"
         "  --ssao-strength N   0..100 (default 50)\n"
+        "  --free-camera N     1 the right stick looks around (default), 0 off\n"
         "  --classic           every extra above off: the remaster as released\n"
         "  --no-save           write nothing (a --menu-keys script writes only\n"
         "                      with --user-dir)\n"
@@ -3862,7 +3863,7 @@ static int parse(int argc, char **argv, options *o)
     o->fullscreen = -1;
     o->hd_textures = -1;
     o->x_rumble = o->x_view_radius = o->x_far_blur = o->x_ssaa = o->x_msaa = -1;
-    o->x_fxaa = o->x_ssao = o->x_ssao_strength = -1;
+    o->x_fxaa = o->x_ssao = o->x_ssao_strength = o->x_free_camera = -1;
     o->stage = "LEVEL33";
     o->finish = -1;
     o->carparts = -1;                 /* a new career's: 0x00482FE1 */
@@ -3889,6 +3890,7 @@ static int parse(int argc, char **argv, options *o)
         else if (ARG("--ssaa")) o->x_ssaa = atoi(v);
         else if (ARG("--msaa")) o->x_msaa = atoi(v);
         else if (ARG("--ssao-strength")) o->x_ssao_strength = atoi(v);
+        else if (ARG("--free-camera")) o->x_free_camera = atoi(v);
         else if (ARG("--image")) o->image = v;
         else if (ARG("--stage")) { o->stage = v; o->stage_given = 1; }
         else if (ARG("--finish")) { o->finish = atol(v); o->stage_given = 1; }
@@ -4098,16 +4100,19 @@ static void extras_resolve(const portcfg *pc, const options *o)
     if (o->x_ssao >= 0) X.ssao = o->x_ssao != 0;
     if (o->x_ssao_strength >= 0)
         X.ssao_strength = clamp_opt(o->x_ssao_strength, 0, 100);
+    if (o->x_free_camera >= 0) X.free_camera = o->x_free_camera != 0;
     if (o->classic) {
         X.rumble = 0; X.view_radius = 0; X.far_blur = 0; X.ssaa = 1;
         X.msaa = 0; X.fxaa = 0; X.ssao = 0;
+        X.free_camera = 0;
     }
     g_rumble_gain = (float)X.rumble / 100.0f;
     printf("rally: extras: rumble %d%%, view radius %d%s, far blur %d, "
-           "ssaa %dx, msaa %d, fxaa %d, ssao %d (strength %d)%s\n",
+           "ssaa %dx, msaa %d, fxaa %d, ssao %d (strength %d), "
+           "free camera %d%s\n",
            X.rumble, X.view_radius, X.view_radius ? "" : " (the level's)",
            X.far_blur, X.ssaa, X.msaa, X.fxaa, X.ssao, X.ssao_strength,
-           o->classic ? " - --classic" : "");
+           X.free_camera, o->classic ? " - --classic" : "");
 }
 
 int main(int argc, char **argv)

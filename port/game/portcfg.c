@@ -26,6 +26,7 @@ void portcfg_defaults(portcfg *c)
     c->fxaa = 0;
     c->ssao = 0;
     c->ssao_strength = 50;
+    c->free_camera = 1;
 }
 
 static int clampi(int v, int lo, int hi)
@@ -42,6 +43,7 @@ static const struct { const char *key; size_t off; int lo, hi; } extras[] = {
     { "fxaa",          offsetof(portcfg, fxaa),          0, 1 },
     { "ssao",          offsetof(portcfg, ssao),          0, 1 },
     { "ssao_strength", offsetof(portcfg, ssao_strength), 0, 100 },
+    { "free_camera",   offsetof(portcfg, free_camera),   0, 1 },
 };
 #define N_EXTRAS (sizeof extras / sizeof extras[0])
 
