@@ -17,12 +17,14 @@ void portcfg_defaults(portcfg *c)
     c->hd_textures = 0;
     c->pad_curve = 100;
     c->rumble = 70;
-    c->view_radius = 128;
-    c->far_blur = 30;
+    /* the picture's extras are off until rally.cfg asks: the original's
+     * look, and the cost of each one the player's choice */
+    c->view_radius = 0;
+    c->far_blur = 0;
     c->ssaa = 1;
-    c->msaa = 4;
-    c->fxaa = 1;
-    c->ssao = 1;
+    c->msaa = 0;
+    c->fxaa = 0;
+    c->ssao = 0;
     c->ssao_strength = 50;
 }
 

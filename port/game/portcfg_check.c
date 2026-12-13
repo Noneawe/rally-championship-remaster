@@ -31,12 +31,12 @@ int main(void)
     CHECK(portcfg_load(&c, dir) == -1);
     CHECK(c.hd_textures == 0 && c.pad_curve == 100);
     CHECK(c.rumble == 70);
-    CHECK(c.view_radius == 128);
-    CHECK(c.far_blur == 30);
+    CHECK(c.view_radius == 0);           /* the extras are off: the original's picture */
+    CHECK(c.far_blur == 0);
     CHECK(c.ssaa == 1);
-    CHECK(c.msaa == 4);
-    CHECK(c.fxaa == 1);
-    CHECK(c.ssao == 1);
+    CHECK(c.msaa == 0);
+    CHECK(c.fxaa == 0);
+    CHECK(c.ssao == 0);
     CHECK(c.ssao_strength == 50);
 
     /* out of range: clamped; unknown keys ignored */
