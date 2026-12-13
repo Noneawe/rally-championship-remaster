@@ -271,7 +271,8 @@ static int32_t fog_noise_sample(int32_t x, int32_t z)
  * DIFFER (LEVEL44, 64, 65 and 66) are the only ones to notice: on the other
  * 44 the lerp's two endpoints are equal and the map cancels out. */
 void stage_fog_build(stage_fog *f, const ld_file *ld, int have_ld,
-                     int32_t radius, int32_t eye_x, int32_t eye_z)
+                     int32_t radius, int32_t radius_orig,
+                     int32_t eye_x, int32_t eye_z)
 {
     int32_t idx, near_e, far_e, base, flat658, blend, step, acc = 0, x;
     int32_t i;
@@ -297,6 +298,8 @@ void stage_fog_build(stage_fog *f, const ld_file *ld, int have_ld,
     blend = fog_noise_sample(eye_x, eye_z);
     step  = (near_e << 8)
           + (int32_t)(((int64_t)blend * (int64_t)(far_e - near_e)) >> 8);
+    if (radius_orig > 0 && radius > radius_orig)      /* the remaster's */
+        step = (int32_t)((int64_t)step * radius_orig / radius);
 
     /* [0x005F0B18] = [0x005BD538] * 0x20 at 0x0044C51B - the same zfar the
      * depth scale is built from - and the length is that times 8, which is
@@ -389,10 +392,10 @@ unsigned stage_texslot(const stage *s, unsigned slot, int32_t time_base)
 
 /* -------------------------------------------- the transformed-vertex cache */
 
-static stage_vtx *vtx_get(stage *s, const stage_view *v, uint32_t idx,
-                          stage_stats *st)
+static stage_vtx *vtx_get_c(stage_vtx *cache, const stage *s,
+                            const stage_view *v, uint32_t idx, stage_stats *st)
 {
-    stage_vtx *slot = &s->vcache[idx & STAGE_VCACHE_MASK];
+    stage_vtx *slot = &cache[idx & STAGE_VCACHE_MASK];
     int32_t p[3];
     float x, y, z, sc;
 
@@ -432,6 +435,12 @@ static stage_vtx *vtx_get(stage *s, const stage_view *v, uint32_t idx,
     return slot;
 }
 
+static stage_vtx *vtx_get(stage *s, const stage_view *v, uint32_t idx,
+                          stage_stats *st)
+{
+    return vtx_get_c(s->vcache, s, v, idx, st);
+}
+
 /* ------------------------------------------------------- the visible grid */
 
 static void grid_rebuild(stage *s, const stage_view *v)
@@ -445,7 +454,8 @@ static void grid_rebuild(stage *s, const stage_view *v)
     /* 0x004528b4: the whole rebuild is skipped while the eye stays in the
      * same cell, which is what makes a full sweep of the zube array per
      * rebuild affordable. */
-    if (s->grid_valid && ox == s->grid_x && oz == s->grid_z) {
+    if (s->grid_valid && ox == s->grid_x && oz == s->grid_z
+        && r == s->grid_r) {               /* the remaster's: r too */
         return;
     }
 
@@ -455,7 +465,7 @@ static void grid_rebuild(stage *s, const stage_view *v)
      * oz) alone, as it always has. */
     if (s->prev_valid && s->prev_x == ox && s->prev_z == oz
         && s->prev_r == r) {
-        int32_t tmp[STAGE_GRID_DWORDS];
+        static int32_t tmp[STAGE_GRID_CAP];
         int32_t tx = s->grid_x, tz = s->grid_z, tr = s->grid_r;
         int     tv = s->grid_valid;
 
@@ -463,6 +473,7 @@ static void grid_rebuild(stage *s, const stage_view *v)
         memcpy(s->grid, s->prev_grid, sizeof s->grid);
         memcpy(s->prev_grid, tmp, sizeof tmp);
         s->grid_x = ox; s->grid_z = oz; s->grid_r = r; s->grid_valid = 1;
+        s->grid_stride = STAGE_GRID_STRIDE_FOR(r);
         s->prev_x = tx; s->prev_z = tz; s->prev_r = tr; s->prev_valid = tv;
         return;
     }
@@ -477,8 +488,9 @@ static void grid_rebuild(stage *s, const stage_view *v)
     s->grid_z = oz;
     s->grid_r = r;
     s->grid_valid = 1;
+    s->grid_stride = STAGE_GRID_STRIDE_FOR(r);
 
-    for (i = 0; i < STAGE_GRID_DWORDS; i++) {
+    for (i = 0; i < s->grid_stride * s->grid_stride; i++) {
         s->grid[i] = (int32_t)STAGE_GRID_EMPTY;
     }
 
@@ -507,7 +519,7 @@ static void grid_rebuild(stage *s, const stage_view *v)
         if (dz > (uint32_t)two_r) {
             continue;
         }
-        s->grid[(int32_t)(dz * STAGE_GRID_STRIDE + dx)] = i;
+        s->grid[(int32_t)(dz * (uint32_t)s->grid_stride + dx)] = i;
     }
 }
 
@@ -1272,10 +1284,35 @@ static const unsigned char back_sym[8] = { 1, 0, 3, 2, 6, 7, 4, 5 };  /* 0x005f0
 #define POL_LIGHT2     0x2c
 static uint32_t light_add(uint32_t argb, const uint8_t c[3], unsigned i);
 
+/* all three are functions of (radius, detail), which are constant for the
+ * frame; worked out when either changes, not once per polygon.  File scope
+ * (the remaster's) so the parallel path can bring them up to date on the
+ * calling thread first: its workers then only read them. */
+static int     ds_ok;
+static int32_t ds_radius, ds_detail;
+static float   ds_scale, ds_count, ds_clip;
+
+static void ds_update(const stage_view *v)
+{
+    if (!ds_ok || ds_radius != v->radius || ds_detail != v->detail) {
+        ds_radius = v->radius;
+        ds_detail = v->detail;
+        ds_scale  = stage_depth_scale(v->radius, v->detail);
+
+        /* [0x005d705c], the far value FUN_0044C292 counts against: the
+         * reciprocal of the depth scale by construction (0x0044c640 is
+         * `FLD1 / FDIV`).  [0x005d70c4], the far value the CLIP uses, is
+         * that times 0.9f through a FISTP - see the header comment. */
+        ds_count  = 1.0f / ds_scale;
+        ds_clip   = (float)fistp(ds_count * 0.9f);
+        ds_ok     = 1;
+    }
+}
+
 static int build_poly(stage *s, const stage_view *v, const uint8_t *pol,
                       int layer2, unsigned mode, unsigned slot, int back,
                       plat_vertex *out, int outmax,
-                      stage_stats *st)
+                      stage_stats *st, stage_vtx *cache)
 {
     const stage_vtx *c[4];
     stage_corner ring[STAGE_POLY_MAX];
@@ -1292,7 +1329,7 @@ static int build_poly(stage *s, const stage_view *v, const uint8_t *pol,
         }
     }
     for (i = 0; i < 4; i++) {
-        c[i] = vtx_get(s, v,
+        c[i] = vtx_get_c(cache, s, v,
                    cdat_u32(pol, (unsigned)(CDAT_POL_CORNER0 + corner[i] * 4)),
                    st);
     }
@@ -1396,28 +1433,10 @@ static int build_poly(stage *s, const stage_view *v, const uint8_t *pol,
 
     /* all three are functions of (radius, detail), which are constant
      * for the frame; worked out when either changes, not once per polygon. */
-    {
-        static int     ds_ok;
-        static int32_t ds_radius, ds_detail;
-        static float   ds_scale, ds_count, ds_clip;
-
-        if (!ds_ok || ds_radius != v->radius || ds_detail != v->detail) {
-            ds_radius = v->radius;
-            ds_detail = v->detail;
-            ds_scale  = stage_depth_scale(v->radius, v->detail);
-
-            /* [0x005d705c], the far value FUN_0044C292 counts against: the
-             * reciprocal of the depth scale by construction (0x0044c640 is
-             * `FLD1 / FDIV`).  [0x005d70c4], the far value the CLIP uses, is
-             * that times 0.9f through a FISTP - see the header comment. */
-            ds_count  = 1.0f / ds_scale;
-            ds_clip   = (float)fistp(ds_count * 0.9f);
-            ds_ok     = 1;
-        }
-        dscale    = ds_scale;
-        far_count = ds_count;
-        far_clip  = ds_clip;
-    }
+    ds_update(v);         /* the remaster's: hoisted to file scope */
+    dscale    = ds_scale;
+    far_count = ds_count;
+    far_clip  = ds_clip;
 
     /* Build the working polygon in the original's RING order - see
      * STAGE_RING.  The colour is the post-ramp ARGB the original already has
@@ -1701,6 +1720,7 @@ static int build_poly(stage *s, const stage_view *v, const uint8_t *pol,
 
 /* ------------------------------------------------------------ the frame */
 
+
 #define STAGE_BATCH_QUADS 256
 
 typedef struct {
@@ -1884,6 +1904,151 @@ static void layer2_state(unsigned mode, int blended, int fog_on)
  * order rather than grouped by mode on purpose: grouping would batch better
  * and would reorder three different blend equations against each other, which
  * is a change to the arithmetic and not to the scheduling. */
+/* ------------------------------------------------ the remaster's parallel path
+ * Past the level's own radius (stage_view.parallel) the polygons are BUILT on
+ * every worker of plat_par_run - transform, light, fog, clip, each worker with
+ * its own vertex cache - into per-chunk buffers, and then EMITTED on this
+ * thread in the list's order exactly as the serial loop would: the same
+ * batches, the same state changes, the same pixels.  Only the statistics are
+ * not kept on this path. */
+typedef struct {
+    int32_t  off;               /* into the chunk's vertices */
+    uint16_t nvf, nvb;          /* front and back vertex counts, 0 = none */
+    uint8_t  slot, mode;
+} par_rec;
+
+typedef struct {
+    plat_vertex *vx;  int vcap, vused;
+    par_rec     *rec; int rcap;
+} par_chunk;
+
+#define PAR_CHUNKS_MAX 256
+static par_chunk  g_pch[PAR_CHUNKS_MAX];
+static stage_vtx *g_pcache[16];
+
+typedef struct {
+    stage            *s;
+    const stage_view *v;
+    const stage_item *list;
+    int               n, pass, chunks, workers;
+} par_job;
+
+static void par_build_chunk(const par_job *J, int c, stage_vtx *cache)
+{
+    stage *s = J->s;
+    const stage_view *v = J->v;
+    int a = (int)((long long)J->n * c / J->chunks);
+    int e = (int)((long long)J->n * (c + 1) / J->chunks);
+    par_chunk *ch = &g_pch[c];
+    int i;
+
+    ch->vused = 0;
+    if (ch->rcap < e - a) {
+        free(ch->rec);
+        ch->rcap = (e - a) * 2;
+        ch->rec = (par_rec *)malloc(sizeof *ch->rec * (size_t)ch->rcap);
+        if (!ch->rec) { ch->rcap = 0; return; }   /* the emitter skips it */
+    }
+    for (i = a; i < e; i++) {
+        par_rec *R = &ch->rec[i - a];
+        const uint8_t *pol = cdat_pol(&s->cdat, J->list[i].poly);
+        unsigned tex0 = pol[CDAT_POL_TEX0], tex1 = pol[CDAT_POL_TEX1];
+        unsigned slot, mode = 0u;
+        int nv;
+
+        R->nvf = R->nvb = 0;
+        if (ch->vcap - ch->vused < 2 * STAGE_POLY_VERTS) {
+            int nc = ch->vcap ? ch->vcap * 2 : 4096;
+            plat_vertex *nvx = (plat_vertex *)realloc(ch->vx,
+                                   sizeof *nvx * (size_t)nc);
+            if (!nvx) continue;
+            ch->vx = nvx;
+            ch->vcap = nc;
+        }
+        if (J->pass == 0) {
+            if (tex0 == 0 && tex1 != 0) continue;
+            slot = stage_texslot(s, tex0, v->time_base);
+            nv = build_poly(s, v, pol, 0, 2u, slot & 0xffu, 0,
+                            ch->vx + ch->vused, STAGE_POLY_VERTS, NULL, cache);
+        } else {
+            if (tex1 == 0 || v->disable_second_layer) continue;
+            slot = stage_texslot(s, tex1, v->time_base);
+            mode = layer2_mode(s, v, slot);
+            nv = build_poly(s, v, pol, 1, mode, slot & 0xffu, 0,
+                            ch->vx + ch->vused, STAGE_POLY_VERTS, NULL, cache);
+        }
+        if (nv == 0) continue;
+        R->off  = ch->vused;
+        R->nvf  = (uint16_t)nv;
+        R->slot = (uint8_t)(slot & 0xffu);
+        R->mode = (uint8_t)mode;
+        ch->vused += nv;
+        if ((pol[CDAT_POL_CLASS] & 0x08u) && !v->disable_back_pass) {
+            nv = build_poly(s, v, pol, J->pass, J->pass ? mode : 2u,
+                            slot & 0xffu, 1, ch->vx + ch->vused,
+                            STAGE_POLY_VERTS, NULL, cache);
+            R->nvb = (uint16_t)nv;
+            ch->vused += nv;
+        }
+    }
+}
+
+static void par_worker(void *ctx, int w)
+{
+    const par_job *J = (const par_job *)ctx;
+    stage_vtx *cache = g_pcache[w];
+    int c, k;
+
+    for (k = 0; k < (int)STAGE_VCACHE_SLOTS; k++) cache[k].tag = 0xffffffffu;
+    for (c = w; c < J->chunks; c += J->workers) par_build_chunk(J, c, cache);
+}
+
+/* 1: the pass was built and emitted here; 0: take the serial loop */
+static int draw_pass_par(stage *s, const stage_view *v, const stage_item *list,
+                         int n, int pass, int blended, stage_batch *b,
+                         unsigned *cur_mode)
+{
+    par_job J;
+    int w, c, k;
+
+    if (!v->parallel || n < 512) return 0;
+    J.workers = plat_par_workers();
+    if (J.workers < 2) return 0;
+    if (J.workers > 16) J.workers = 16;
+    for (w = 0; w < J.workers; w++) {
+        if (!g_pcache[w]) {
+            g_pcache[w] = (stage_vtx *)malloc(sizeof(stage_vtx) * STAGE_VCACHE_SLOTS);
+            if (!g_pcache[w]) return 0;
+        }
+    }
+    ds_update(v);                  /* the workers only read it */
+    J.s = s; J.v = v; J.list = list; J.n = n; J.pass = pass;
+    J.chunks = J.workers * 8;
+    if (J.chunks > PAR_CHUNKS_MAX) J.chunks = PAR_CHUNKS_MAX;
+    if (J.chunks > n) J.chunks = n;
+    plat_par_run(par_worker, &J);
+
+    for (c = 0; c < J.chunks; c++) {
+        par_chunk *ch = &g_pch[c];
+        int a = (int)((long long)n * c / J.chunks);
+        int e = (int)((long long)n * (c + 1) / J.chunks);
+        if (!ch->rec) continue;
+        for (k = 0; k < e - a; k++) {
+            const par_rec *R = &ch->rec[k];
+            if (R->nvf == 0) continue;
+            if (pass == 1 && R->mode != *cur_mode) {
+                if (b->n) batch_flush(b);
+                layer2_state(R->mode, blended, v->fog != NULL);
+                *cur_mode = R->mode;
+            }
+            batch_emit(b, s->tex[R->slot], ch->vx + R->off, R->nvf);
+            if (R->nvb)
+                batch_emit(b, s->tex[R->slot], ch->vx + R->off + R->nvf, R->nvb);
+        }
+    }
+    return 1;
+}
+
 static void draw_list(stage *s, const stage_view *v, const stage_item *list,
                       int n, int blended, int record_batches, stage_stats *st)
 {
@@ -1950,7 +2115,8 @@ static void draw_list(stage *s, const stage_view *v, const stage_item *list,
             plat_gfx_set_state(PLAT_RS_BLEND, 1u);
         }
 
-        for (i = 0; i < n; i++) {
+        for (i = draw_pass_par(s, v, list, n, pass, blended, &b, &cur_mode)
+                 ? n : 0; i < n; i++) {
             const uint8_t *pol = cdat_pol(&s->cdat, list[i].poly);
             unsigned tex0 = pol[CDAT_POL_TEX0];
             unsigned tex1 = pol[CDAT_POL_TEX1];
@@ -1967,7 +2133,7 @@ static void draw_list(stage *s, const stage_view *v, const stage_item *list,
                 if (tex0 == 0 && tex1 != 0) { continue; }
                 slot = stage_texslot(s, tex0, v->time_base);
                 nv = build_poly(s, v, pol, 0, 2u, slot & 0xffu, 0,
-                                q, STAGE_POLY_VERTS, st);
+                                q, STAGE_POLY_VERTS, st, s->vcache);
                 if (nv == 0) {
                     continue;
                 }
@@ -1979,7 +2145,7 @@ static void draw_list(stage *s, const stage_view *v, const stage_item *list,
                 slot = stage_texslot(s, tex1, v->time_base);
                 mode = layer2_mode(s, v, slot);
                 nv = build_poly(s, v, pol, 1, mode, slot & 0xffu, 0,
-                                q, STAGE_POLY_VERTS, st);
+                                q, STAGE_POLY_VERTS, st, s->vcache);
                 if (nv == 0) {
                     continue;
                 }
@@ -2013,7 +2179,8 @@ static void draw_list(stage *s, const stage_view *v, const stage_item *list,
              * mode - see build_poly. */
             if ((pol[CDAT_POL_CLASS] & 0x08u) && !v->disable_back_pass) {
                 nv = build_poly(s, v, pol, pass, pass ? mode : 2u,
-                                slot & 0xffu, 1, q, STAGE_POLY_VERTS, st);
+                                slot & 0xffu, 1, q, STAGE_POLY_VERTS, st,
+                                s->vcache);
                 if (nv) {
                     batch_emit(&b, s->tex[slot & 0xffu], q, nv);
                     if (st && pass == 0) { st->backs_drawn++; }
@@ -2080,15 +2247,35 @@ void stage_draw(stage *s, const stage_view *v, stage_stats *st)
      * fill value.  Note the comparison is UNSIGNED and against the fill
      * itself, so every index below 0x0fffffff is taken. */
     last = s->cdat.nzube - 1;
-    for (i = 0; i < STAGE_GRID_DWORDS; i++) {
-        int32_t zi = s->grid[i];
-        if (zi == last) {
-            last = -1;                 /* `MOV EBP,0xffffffff` at 0x00452a8c */
+    {
+        /* the remaster's cell cull: the view's forward and right directions
+         * flattened onto the ground, the cell's centre against the wedge */
+        float fx = v->m[2], fz = v->m[10], rx = v->m[0], rz = v->m[8];
+        float fl = sqrtf(fx * fx + fz * fz), rl = sqrtf(rx * rx + rz * rz);
+        float ex = (float)v->eye_x / 65536.0f, ez = (float)v->eye_z / 65536.0f;
+        float t = v->focal > 0.0f ? v->centre_x / v->focal : 1.0f;
+        const float M = 64.0f;          /* half a cell's diagonal, and slack */
+        int cull = v->cell_cull && fl > 0.2f && rl > 0.2f;
+        if (t < 1.0f) t = 1.0f;
+        if (cull) { fx /= fl; fz /= fl; rx /= rl; rz /= rl; }
+        for (i = 0; i < s->grid_stride * s->grid_stride; i++) {
+            int32_t zi = s->grid[i];
+            if (zi == last) {
+                last = -1;             /* `MOV EBP,0xffffffff` at 0x00452a8c */
+            }
+            if ((uint32_t)zi >= STAGE_GRID_EMPTY) {
+                continue;
+            }
+            if (cull) {
+                float dx = (float)((s->grid_x + i % s->grid_stride) * 32 + 16) - ex;
+                float dz = (float)((s->grid_z + i / s->grid_stride) * 32 + 16) - ez;
+                float fw = dx * fx + dz * fz, sd = fabsf(dx * rx + dz * rz);
+                if (fw < -M || sd > fw * t + M * (1.0f + t)) {
+                    continue;
+                }
+            }
+            walk_cell(s, v, zi, st);
         }
-        if ((uint32_t)zi >= STAGE_GRID_EMPTY) {
-            continue;
-        }
-        walk_cell(s, v, zi, st);
     }
     /* 0x00452ab3.  The LAST zube record is walked whether or not it was
      * visible - which in every shipped payload is the 0xffffffff terminator,

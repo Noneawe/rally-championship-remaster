@@ -379,9 +379,10 @@ static void plate_shipped_size(const char *files_root, unsigned id,
  * a bad override must not cost the player the original texture.
  *
  * the size rule (the user's, 2026-10-25): an override in the "hd"
- * pack is EXACTLY twice the shipped plate's width and height; in any other
- * pack ("default" - same-size replacement art) exactly the same.  Anything
- * else is rejected and logged.  2 x 256 is PLATE_OVERRIDE_MAX. */
+ * pack is EXACTLY twice - or, since 2026-12, four times - the shipped plate's
+ * width and height; in any other pack ("default" - same-size replacement
+ * art) exactly the same.  Anything else is rejected and logged.  4 x 256 is
+ * PLATE_OVERRIDE_MAX. */
 static int plate_override(plate *p, const char *files_root, unsigned id,
                           uint8_t *buf, size_t bufsz, int *has_alpha)
 {
@@ -425,13 +426,15 @@ static int plate_override(plate *p, const char *files_root, unsigned id,
             continue;
         }
         plate_shipped_size(files_root, id, buf, bufsz, &sw, &sh);
-        scale = strcmp(packs[k], "hd") == 0 ? 2u : 1u;
+        scale = strcmp(packs[k], "hd") != 0 ? 1u
+              : (unsigned)w == 4u * sw ? 4u : 2u;
         if ((unsigned)w != scale * sw || (unsigned)h != scale * sh ||
             (unsigned)w > PLATE_OVERRIDE_MAX ||
             (unsigned)h > PLATE_OVERRIDE_MAX) {
             fprintf(stderr, "plate: override %s: %dx%d rejected, the \"%s\" "
-                    "pack wants %ux%u (%ux the shipped %ux%u)\n", path, w, h,
-                    packs[k], scale * sw, scale * sh, scale, sw, sh);
+                    "pack wants %ux%u (%ux the shipped %ux%u%s)\n", path, w, h,
+                    packs[k], scale * sw, scale * sh, scale, sw, sh,
+                    scale > 1u ? ", or 4x" : "");
             stbi_image_free(img);
             continue;
         }

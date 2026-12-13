@@ -20,6 +20,7 @@
 #define plat_gfx_state_restore      plat_glimpl_state_restore
 #define plat_gfx_read_frame         plat_glimpl_read_frame
 #define plat_gfx_clear_depth        plat_glimpl_clear_depth
+#define plat_gfx_post               plat_glimpl_post
 #define plat_gfx_frame_tex_create   plat_glimpl_frame_tex_create
 #define plat_gfx_frame_copy         plat_glimpl_frame_copy
 #define plat_gfx_tex_create         plat_glimpl_tex_create

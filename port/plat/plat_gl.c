@@ -206,6 +206,15 @@ struct plgl_fbo {
                                                     plgl_enum, plgl_uint);
     plgl_boolean (PLAT_GLAPI *IsEnabled)(plgl_enum);
     void      (PLAT_GLAPI *DisableVertexAttribArray)(plgl_uint);
+    /* the remaster's, optional (NULL: no rebuild / no scaled copy) */
+    void      (PLAT_GLAPI *DeleteFramebuffers)(plgl_sizei, const plgl_uint *);
+    void      (PLAT_GLAPI *DeleteRenderbuffers)(plgl_sizei, const plgl_uint *);
+    void      (PLAT_GLAPI *BlitFramebuffer)(plgl_int, plgl_int, plgl_int, plgl_int,
+                                            plgl_int, plgl_int, plgl_int, plgl_int,
+                                            unsigned, plgl_enum);
+    void      (PLAT_GLAPI *RenderbufferStorageMultisample)(plgl_enum, plgl_sizei,
+                                                           plgl_enum, plgl_sizei,
+                                                           plgl_sizei);
 };
 
 static struct plgl_fbo glf;
@@ -353,6 +362,7 @@ static const char *FS_SRC =
 "uniform vec4  u_fogcolor;\n"
 "uniform sampler2D u_tex2;    /* the reflection's map, unit 1 */\n"
 "uniform float u_env;         /* 1 inside plat_gfx_draw_env */\n"
+"uniform float u_a2c;         /* the remaster's: alpha to coverage on */\n"
 "varying vec4 v_diffuse;\n"
 "varying vec4 v_specular;\n"
 "varying vec2 v_uv;\n"
@@ -376,11 +386,28 @@ static const char *FS_SRC =
 "    if (IS_FOG) {\n"
 "        c.rgb = mix(u_fogcolor.rgb, c.rgb, clamp(v_specular.a, 0.0, 1.0));\n"
 "    }\n"
+"    /* the remaster's alpha to coverage (MSAA): a cutout's edge is the\n"
+"       alpha's crossing of the reference, made a pixel wide; it becomes the\n"
+"       samples' coverage.  cov stays 1 for anything else. */\n"
+"    float cov = 1.0;\n"
+"#ifdef A2C\n"
+"    float aw = max(fwidth(c.a), 1.0 / 255.0);\n"
+"    float acov = clamp((c.a - u_alpharef) / aw, 0.0, 1.0);\n"   /* the same outline, its last pixel faded */
+"#endif\n"
 "#ifdef S_AF_GREATER\n"
+"#ifdef A2C\n"
+"    if (u_a2c > 0.5) { cov = acov; if (cov <= 0.0) { discard; } } else\n"
+"#endif\n"
 "    if (c.a <= u_alpharef) { discard; }\n"
 "#elif !defined(NO_DISCARD)   /* the variant for draws whose test cannot fail */\n"
 "    if (u_alphafunc > 0.5) {\n"
 "        float a = c.a, r = u_alpharef, f = u_alphafunc;\n"
+"#ifdef A2C\n"
+"        if (u_a2c > 0.5 && (f > 4.5 && f < 5.5 || f > 6.5 && f < 7.5)) {\n"
+"            cov = acov; a = 1.0; r = 0.0; f = 5.0;\n"   /* passes; cov decides */
+"            if (cov <= 0.0) { discard; }\n"
+"        }\n"
+"#endif\n"
 "        bool pass =\n"
 "            (f < 1.5) ? false :\n"
 "            (f < 2.5) ? (a <  r) :\n"
@@ -400,6 +427,9 @@ static const char *FS_SRC =
 "        vec4 e = texture2D(u_tex2, v_uv2);\n"
 "        c.rgb += e.rgb * v_ecol.rgb * (e.a * v_ecol.a);\n"
 "    }\n"
+"#ifdef A2C\n"
+"    if (u_a2c > 0.5) { c.a = cov; }\n"
+"#endif\n"
 "    gl_FragColor = c;\n"
 "}\n";
 
@@ -424,10 +454,43 @@ static const char *BLIT_FS_SRC =
 "precision mediump float;\n"
 "#endif\n"
 "uniform sampler2D u_src;\n"
+"uniform float u_mode;\n"      /* 0 one tap, 1 box (scaled down), 2 FXAA */
+"uniform vec4 u_texel;\n"      /* 1/w, 1/h of the frame; frame px per window px */
 "varying vec2 v_buv;\n"
+"float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
+"vec3 box(vec2 uv)\n"
+"{\n"
+"    vec2 o = u_texel.xy * u_texel.z * 0.25;\n"
+"    return 0.25 * (texture2D(u_src, uv + vec2(-o.x, -o.y)).rgb +\n"
+"                   texture2D(u_src, uv + vec2( o.x, -o.y)).rgb +\n"
+"                   texture2D(u_src, uv + vec2(-o.x,  o.y)).rgb +\n"
+"                   texture2D(u_src, uv + vec2( o.x,  o.y)).rgb);\n"
+"}\n"
 "void main()\n"
 "{\n"
-"    gl_FragColor = texture2D(u_src, v_buv);\n"
+"    if (u_mode < 0.5) { gl_FragColor = texture2D(u_src, v_buv); return; }\n"
+"    if (u_mode < 1.5) { gl_FragColor = vec4(box(v_buv), 1.0); return; }\n"
+"    /* FXAA, after Lottes' 3.11 console form, in the frame's texels */\n"
+"    vec2 t = u_texel.xy * max(u_texel.z, 1.0);\n"
+"    vec3 cM = u_texel.z > 1.01 ? box(v_buv) : texture2D(u_src, v_buv).rgb;\n"
+"    float lNW = luma(texture2D(u_src, v_buv + vec2(-1.0, -1.0) * t).rgb);\n"
+"    float lNE = luma(texture2D(u_src, v_buv + vec2( 1.0, -1.0) * t).rgb);\n"
+"    float lSW = luma(texture2D(u_src, v_buv + vec2(-1.0,  1.0) * t).rgb);\n"
+"    float lSE = luma(texture2D(u_src, v_buv + vec2( 1.0,  1.0) * t).rgb);\n"
+"    float lM = luma(cM);\n"
+"    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));\n"
+"    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));\n"
+"    if (lMax - lMin < max(0.0312, lMax * 0.125)) { gl_FragColor = vec4(cM, 1.0); return; }\n"
+"    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));\n"
+"    float red = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);\n"
+"    float rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + red);\n"
+"    dir = clamp(dir * rcp, vec2(-8.0), vec2(8.0)) * t;\n"
+"    vec3 a = 0.5 * (texture2D(u_src, v_buv + dir * (1.0/3.0 - 0.5)).rgb +\n"
+"                    texture2D(u_src, v_buv + dir * (2.0/3.0 - 0.5)).rgb);\n"
+"    vec3 b = a * 0.5 + 0.25 * (texture2D(u_src, v_buv - dir * 0.5).rgb +\n"
+"                               texture2D(u_src, v_buv + dir * 0.5).rgb);\n"
+"    float lB = luma(b);\n"
+"    gl_FragColor = vec4((lB < lMin || lB > lMax) ? a : b, 1.0);\n"
 "}\n";
 
 /* ---- 2. state ---------------------------------------------------------- */
@@ -448,11 +511,11 @@ static int       g_stream;                 /* plat_gfx_set_stream */
  * the program, so each one is shadowed here and the whole set is pushed when
  * the program changes; a write goes to the current program only. */
 enum { U_VIEWPORT, U_TEXTURED, U_TEXBLEND, U_ALPHAFUNC, U_ALPHAREF,
-       U_FOGENABLE, U_FOGCOLOR, U_ENV, U__COUNT };
+       U_FOGENABLE, U_FOGCOLOR, U_ENV, U_A2C, U__COUNT };
 static const char *const g_uname[U__COUNT] = {
     "u_viewport", "u_textured", "u_texblend", "u_alphafunc", "u_alpharef",
-    "u_fogenable", "u_fogcolor", "u_env" };
-static const int g_ulen[U__COUNT] = { 2, 1, 1, 1, 1, 1, 4, 1 };
+    "u_fogenable", "u_fogcolor", "u_env", "u_a2c" };
+static const int g_ulen[U__COUNT] = { 2, 1, 1, 1, 1, 1, 4, 1, 1 };
 #define NPROG 65                           /* [0] generic, [1+key] specialised */
 static plgl_uint  g_progs[NPROG];
 static plgl_int   g_uloc[NPROG][U__COUNT];
@@ -542,6 +605,22 @@ static plat_tex  g_next_tex = 1;
  * gate, and the handheld at its panel's size) never builds it at all. */
 static int       g_fbo_ok, g_fbo_tried, g_fbo_on;
 static plgl_uint g_fbo, g_fbo_tex, g_fbo_depth, g_blit_prog, g_blit_vbo;
+/* the remaster's (plat_gl_post.inc, included at the end) */
+static int       g_x_ssaa, g_x_msaa, g_x_fxaa, g_x_post;
+static plgl_uint g_fbo_dtex;
+/* the remaster's multisampled frame: drawn into, then resolved into g_fbo
+ * (colour and depth) the first time anything reads it - the post passes,
+ * the raindrops' copy, a screenshot, the blit to the window */
+static plgl_uint g_ms_fbo, g_ms_col, g_ms_dep;
+static int       g_ms_live, g_a2c_on;
+static void      ms_resolve(void);
+static void      a2c_update(void);
+static int       g_post_w, g_post_h;
+static int       extras_want_fbo(void);
+static int       g_ss = 1;              /* the frame's scale over the game's */
+static plgl_int  u_blit_mode = -1, u_blit_texel = -1;
+static void      post_free(void);
+#define SS() (g_fbo_on ? g_ss : 1)
 static plgl_int  u_blit_src;
 
 /* plat_sdl2.c's: the window's drawable size, 0 x 0 without one. */
@@ -623,12 +702,13 @@ static plgl_uint build_one(int idx, const char *define, const char *what)
     if (!vs) {
         return 0;
     }
-    src = (char *)malloc(strlen(define) + strlen(FS_SRC) + 1);
+    src = (char *)malloc(strlen(define) + strlen(FS_SRC) + 16);
     if (!src) {
         gl.DeleteShader(vs);
         return 0;
     }
-    strcpy(src, define);
+    strcpy(src, g_x_msaa > 1 ? "#define A2C\n" : "");
+    strcat(src, define);
     strcat(src, FS_SRC);
     fs = compile(GL_FRAGMENT_SHADER, src, what);
     free(src);
@@ -820,12 +900,18 @@ static int fbo_build(int w, int h)
     GETF(FramebufferRenderbuffer);      /* IsEnabled: no longer used, */
     GETF(DisableVertexAttribArray);
 #undef GETF
+    *(void **)&glf.DeleteFramebuffers  = SDL_GL_GetProcAddress("glDeleteFramebuffers");
+    *(void **)&glf.DeleteRenderbuffers = SDL_GL_GetProcAddress("glDeleteRenderbuffers");
+    *(void **)&glf.BlitFramebuffer     = SDL_GL_GetProcAddress("glBlitFramebuffer");
+    *(void **)&glf.RenderbufferStorageMultisample =
+        SDL_GL_GetProcAddress("glRenderbufferStorageMultisample");
     if (missing) {
         plat_log("GFX: no off-screen frame - the picture is not scaled to "
                  "the window\n");
         return 0;
     }
 
+    if (g_blit_prog) goto have_blit;      /* a rebuild: the program stays */
     vs = compile(GL_VERTEX_SHADER, BLIT_VS_SRC, "letterbox vertex");
     fs = vs ? compile(GL_FRAGMENT_SHADER, BLIT_FS_SRC, "letterbox fragment") : 0;
     if (!fs) {
@@ -852,6 +938,8 @@ static int fbo_build(int w, int h)
     gl.UseProgram(g_blit_prog);
     u_blit_src = gl.GetUniformLocation(g_blit_prog, "u_src");
     gl.Uniform1i(u_blit_src, 0);
+    u_blit_mode  = gl.GetUniformLocation(g_blit_prog, "u_mode");
+    u_blit_texel = gl.GetUniformLocation(g_blit_prog, "u_texel");
     gl.UseProgram(g_progs[g_cur]);
 
     gl.GenBuffers(1, &g_blit_vbo);
@@ -859,6 +947,11 @@ static int fbo_build(int w, int h)
     gl.BufferData(GL_ARRAY_BUFFER, (plgl_sizeiptr)sizeof quad, quad,
                   GL_STATIC_DRAW);
     gl.BindBuffer(GL_ARRAY_BUFFER, g_vbo);
+have_blit:
+    /* the remaster's supersampling: the frame is ssaa times the game's */
+    g_ss = g_x_ssaa > 1 ? g_x_ssaa : 1;
+    w *= g_ss;
+    h *= g_ss;
 
     /* Colour: RGBA8, linear (it is scaled), clamped, no mipmaps - the
      * three things GLES2 requires of a texture whose size is not a power
@@ -891,6 +984,23 @@ static int fbo_build(int w, int h)
      * so it is the render target, not the scaling.  It never reaches a gate:
      * the off-screen frame is used only when the window is not the game's
      * size, and every gate draws headless or in a game-sized window. */
+    g_post_w = w;
+    g_post_h = h;
+    if (g_x_post) {
+        /* the remaster's post passes read the depth: a texture, not a
+         * renderbuffer (the same 24 bits) */
+        gl.GenTextures(1, &g_fbo_dtex);
+        gl.BindTexture(GL_TEXTURE_2D, g_fbo_dtex);
+        gl.TexImage2D(GL_TEXTURE_2D, 0, (plgl_int)GL_DEPTH_COMPONENT24, w, h, 0,
+                      0x1902 /* GL_DEPTH_COMPONENT */, 0x1405 /* UNSIGNED_INT */,
+                      NULL);
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (plgl_int)GL_NEAREST);
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (plgl_int)GL_NEAREST);
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (plgl_int)GL_CLAMP_TO_EDGE);
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (plgl_int)GL_CLAMP_TO_EDGE);
+        gl.BindTexture(GL_TEXTURE_2D, (g_bound_tex && g_bound_tex < PLAT_GL_MAX_TEX)
+                                      ? g_tex_name[g_bound_tex] : 0);
+    }
     glf.GenRenderbuffers(1, &g_fbo_depth);
     glf.BindRenderbuffer(GL_RENDERBUFFER, g_fbo_depth);
     glf.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
@@ -899,8 +1009,12 @@ static int fbo_build(int w, int h)
     glf.BindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     glf.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                              GL_TEXTURE_2D, g_fbo_tex, 0);
-    glf.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
-                                GL_RENDERBUFFER, g_fbo_depth);
+    if (g_fbo_dtex)
+        glf.FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                 GL_TEXTURE_2D, g_fbo_dtex, 0);
+    else
+        glf.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                    GL_RENDERBUFFER, g_fbo_depth);
     if (glf.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         plat_log("GFX: no 24-bit off-screen depth - 16 bits\n");
         glf.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
@@ -913,7 +1027,49 @@ static int fbo_build(int w, int h)
     }
     glf.BindFramebuffer(GL_FRAMEBUFFER, 0);
     plat_log("GFX: off-screen frame %dx%d, letterboxed into the window\n", w, h);
+    if (g_x_msaa > 1 && glf.RenderbufferStorageMultisample && glf.BlitFramebuffer) {
+        glf.GenRenderbuffers(1, &g_ms_col);
+        glf.BindRenderbuffer(GL_RENDERBUFFER, g_ms_col);
+        glf.RenderbufferStorageMultisample(GL_RENDERBUFFER, g_x_msaa,
+                                           0x8058 /* GL_RGBA8 */, w, h);
+        glf.GenRenderbuffers(1, &g_ms_dep);
+        glf.BindRenderbuffer(GL_RENDERBUFFER, g_ms_dep);
+        glf.RenderbufferStorageMultisample(GL_RENDERBUFFER, g_x_msaa,
+                                           GL_DEPTH_COMPONENT24, w, h);
+        glf.GenFramebuffers(1, &g_ms_fbo);
+        glf.BindFramebuffer(GL_FRAMEBUFFER, g_ms_fbo);
+        glf.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                    GL_RENDERBUFFER, g_ms_col);
+        glf.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                    GL_RENDERBUFFER, g_ms_dep);
+        if (glf.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            plat_log("GFX: no %dx multisampling - off\n", g_x_msaa);
+            glf.BindFramebuffer(GL_FRAMEBUFFER, 0);
+            if (glf.DeleteFramebuffers) glf.DeleteFramebuffers(1, &g_ms_fbo);
+            if (glf.DeleteRenderbuffers) {
+                glf.DeleteRenderbuffers(1, &g_ms_col);
+                glf.DeleteRenderbuffers(1, &g_ms_dep);
+            }
+            g_ms_fbo = g_ms_col = g_ms_dep = 0;
+        } else {
+            plat_log("GFX: %dx multisampling\n", g_x_msaa);
+            gl.Enable(0x809D);           /* GL_MULTISAMPLE: on by default, said */
+        }
+        glf.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
     return 1;
+}
+
+static void ms_resolve(void)
+{
+    if (!g_ms_live) return;
+    g_ms_live = 0;
+    a2c_update();
+    glf.BindFramebuffer(0x8CA8 /* READ_FRAMEBUFFER */, g_ms_fbo);
+    glf.BindFramebuffer(0x8CA9 /* DRAW_FRAMEBUFFER */, g_fbo);
+    glf.BlitFramebuffer(0, 0, g_post_w, g_post_h, 0, 0, g_post_w, g_post_h,
+                        GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    glf.BindFramebuffer(GL_FRAMEBUFFER, g_fbo);
 }
 
 /* Draw the next frame off-screen if the window is not the game's size, or
@@ -923,16 +1079,41 @@ static void fbo_select(int dw, int dh)
     int w = 0, h = 0, want;
 
     plat_video_get_mode(&w, &h, NULL);
-    want = dw > 0 && dh > 0 && (dw != w || dh != h || plat_touch_view(NULL, NULL, NULL));
+    want = dw > 0 && dh > 0 && (dw != w || dh != h || plat_touch_view(NULL, NULL, NULL)
+                                || extras_want_fbo());
+    /* the game's size changed (its resolution menu): build it again */
+    if (g_fbo_ok && (w * g_ss != g_post_w || h * g_ss != g_post_h)
+        && glf.DeleteFramebuffers && glf.DeleteRenderbuffers) {
+        glf.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        glf.DeleteFramebuffers(1, &g_fbo);
+        glf.DeleteRenderbuffers(1, &g_fbo_depth);
+        gl.DeleteTextures(1, &g_fbo_tex);
+        if (g_fbo_dtex) gl.DeleteTextures(1, &g_fbo_dtex);
+        if (g_ms_fbo) {
+            glf.DeleteFramebuffers(1, &g_ms_fbo);
+            glf.DeleteRenderbuffers(1, &g_ms_col);
+            glf.DeleteRenderbuffers(1, &g_ms_dep);
+            g_ms_fbo = g_ms_col = g_ms_dep = 0;
+            g_ms_live = 0;
+        }
+        g_fbo = g_fbo_depth = g_fbo_tex = g_fbo_dtex = 0;
+        post_free();
+        g_fbo_ok = 0;
+        g_fbo_tried = 0;
+        plat_log("GFX: the game's size is now %dx%d - the off-screen frame "
+                 "is built again\n", w, h);
+    }
     if (want && !g_fbo_tried) {
         g_fbo_tried = 1;
         g_fbo_ok = fbo_build(w, h);
     }
     g_fbo_on = want && g_fbo_ok;
+    g_ms_live = g_fbo_on && g_ms_fbo;
+    a2c_update();
     if (g_fbo_ok) {
-        glf.BindFramebuffer(GL_FRAMEBUFFER, g_fbo_on ? g_fbo : 0);
+        glf.BindFramebuffer(GL_FRAMEBUFFER, !g_fbo_on ? 0 : g_ms_live ? g_ms_fbo : g_fbo);
     }
-    gl.Viewport(0, 0, w, h);
+    gl.Viewport(0, 0, w * SS(), h * SS());
 }
 
 /* Everything below calls this first. Bring-up is lazy because the GL context
@@ -1211,6 +1392,7 @@ void plat_gl_present_begin(int dw, int dh)
     if (!g_ready || !g_fbo_on || dw <= 0 || dh <= 0) {
         return;
     }
+    ms_resolve();
     plat_video_get_mode(&w, &h, NULL);
     env_off();      /* the blit's program has no env arrays */
     for (i = 0; i < 4; i++) {
@@ -1232,6 +1414,14 @@ void plat_gl_present_begin(int dw, int dh)
     gl.Viewport((dw - rw) / 2, (dh - rh) / 2, rw, rh);
     gl.UseProgram(g_blit_prog);
     gl.BindTexture(GL_TEXTURE_2D, g_fbo_tex);
+    {   /* the remaster's: a scaled-down frame takes a box of taps, and FXAA
+         * runs here, on the way to the window */
+        float ratio = (float)g_post_w / (float)rw;
+        int mode = g_x_fxaa ? 2 : ratio > 1.01f ? 1 : 0;
+        gl.Uniform1f(u_blit_mode, (plgl_float)mode);
+        gl.Uniform4f(u_blit_texel, 1.0f / (float)g_post_w,
+                     1.0f / (float)g_post_h, ratio, 0.0f);
+    }
     gl.BindBuffer(GL_ARRAY_BUFFER, g_blit_vbo);
     glf.DisableVertexAttribArray(ATTR_DIFFUSE);
     glf.DisableVertexAttribArray(ATTR_SPECULAR);
@@ -1379,6 +1569,24 @@ static void tex_sampler_send(plat_tex t)
     }
 }
 
+/* the remaster's alpha to coverage: only while the multisampled frame is
+ * drawn into, only for an alpha-tested cutout drawn without blending (a
+ * blended draw already fades its edge, and would fade twice) */
+static void a2c_update(void)
+{
+    int on;
+    uint32_t f;
+    if (g_x_msaa < 2) return;
+    f = rs_get(PLAT_RS_ALPHAFUNC, PLAT_CMP_GREATER);
+    on = g_ms_live && !rs_get(PLAT_RS_BLEND, 0) && rs_get(PLAT_RS_ALPHATEST, 0)
+         && (f == PLAT_CMP_GREATER || f == PLAT_CMP_GEQUAL);
+    if (on == g_a2c_on) return;
+    g_a2c_on = on;
+    if (on) gl.Enable(0x809E);  /* GL_SAMPLE_ALPHA_TO_COVERAGE */
+    else    gl.Disable(0x809E);
+    uni_set(U_A2C, on ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+}
+
 static void apply_state(plat_rs state, uint32_t value)
 {
     switch (state) {
@@ -1393,6 +1601,7 @@ static void apply_state(plat_rs state, uint32_t value)
         break;
     case PLAT_RS_BLEND:
         cap_set(GL_BLEND, value ? 1 : 0);
+        a2c_update();
         break;
     case PLAT_RS_SRCBLEND:
     case PLAT_RS_DSTBLEND:
@@ -1416,6 +1625,7 @@ static void apply_state(plat_rs state, uint32_t value)
         uni_set(U_ALPHAREF,
                 (plgl_float)rs_get(PLAT_RS_ALPHAREF, 0) / 255.0f,
                 0.0f, 0.0f, 0.0f);
+        a2c_update();
         break;
     case PLAT_RS_TEXBLEND:
         uni_set(U_TEXBLEND, (plgl_float)value, 0.0f, 0.0f, 0.0f);
@@ -1766,6 +1976,7 @@ int plat_gfx_read_pixel(int x, int y, unsigned char rgba[4]);
 int plat_gfx_read_pixel(int x, int y, unsigned char rgba[4])
 {
     plat_gl_swap_join();
+    if (g_ready) ms_resolve();
     void (PLAT_GLAPI *readpixels)(plgl_int, plgl_int, plgl_sizei, plgl_sizei,
                                   plgl_enum, plgl_enum, void *);
 
@@ -1782,7 +1993,7 @@ int plat_gfx_read_pixel(int x, int y, unsigned char rgba[4])
     {
         int w = 0, h = 0;
         plat_video_get_mode(&w, &h, NULL);
-        readpixels(x, (h > 0 ? h - 1 - y : y), 1, 1, GL_RGBA,
+        readpixels(x * SS(), (h > 0 ? h - 1 - y : y) * SS(), 1, 1, GL_RGBA,
                    GL_UNSIGNED_BYTE, rgba);
     }
     return 1;
@@ -1863,7 +2074,7 @@ int plat_gfx_inset(int x, int y, int w, int h)
     }
     plat_video_get_mode(&sw, &sh, NULL);
     cap_set(GL_SCISSOR_TEST, 1);
-    gl.Scissor(x, sh - (y + h), w, h);
+    gl.Scissor(x * SS(), (sh - (y + h)) * SS(), w * SS(), h * SS());
     gl.ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     gl.DepthMask(1);
     gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -1889,7 +2100,7 @@ int plat_gfx_pillar(int x, int w)
         x = 0;
         w = fw;
     }
-    gl.Viewport(x, 0, w, fh);
+    gl.Viewport(x * SS(), 0, w * SS(), fh * SS());
     uni_set(U_VIEWPORT, (plgl_float)w, (plgl_float)fh, 0.0f, 0.0f);
     return 1;
 }
@@ -1951,6 +2162,7 @@ int plat_gfx_read_frame(unsigned char *rgba, int w, int h);
 int plat_gfx_read_frame(unsigned char *rgba, int w, int h)
 {
     plat_gl_swap_join();
+    if (g_ready) ms_resolve();
     void (PLAT_GLAPI *readpixels)(plgl_int, plgl_int, plgl_sizei, plgl_sizei,
                                   plgl_enum, plgl_enum, void *);
     int mw = 0, mh = 0;
@@ -1965,6 +2177,27 @@ int plat_gfx_read_frame(unsigned char *rgba, int w, int h)
     *(void **)&readpixels = SDL_GL_GetProcAddress("glReadPixels");
     if (!readpixels) {
         return 0;
+    }
+    if (SS() > 1) {
+        /* the supersampled frame, averaged back to the game's size */
+        int s = SS(), x, y, i, j, k;
+        unsigned char *big = (unsigned char *)malloc((size_t)w * s * h * s * 4u);
+        if (!big) return 0;
+        readpixels(0, 0, w * s, h * s, GL_RGBA, GL_UNSIGNED_BYTE, big);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
+                for (k = 0; k < 4; k++) {
+                    unsigned sum = 0;
+                    for (j = 0; j < s; j++)
+                        for (i = 0; i < s; i++)
+                            sum += big[(((size_t)(y * s + j) * (size_t)(w * s))
+                                        + (size_t)(x * s + i)) * 4u + (size_t)k];
+                    rgba[((size_t)y * (size_t)w + (size_t)x) * 4u + (size_t)k] =
+                        (unsigned char)((sum + (unsigned)(s * s) / 2u)
+                                        / (unsigned)(s * s));
+                }
+        free(big);
+        return 1;
     }
     readpixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     return 1;
@@ -2038,6 +2271,22 @@ int plat_gfx_frame_copy(plat_tex t, int w, int h)
     if ((unsigned)h > g_tex_h[t]) h = (int)g_tex_h[t];
     if (!g_copysub) {
         return 0;
+    }
+    ms_resolve();
+    if (SS() > 1 && glf.BlitFramebuffer && glf.DeleteFramebuffers) {
+        /* the supersampled frame, scaled down into the texture */
+        plgl_uint tmp = 0;
+        int s = SS();
+        glf.GenFramebuffers(1, &tmp);
+        glf.BindFramebuffer(0x8CA9 /* DRAW_FRAMEBUFFER */, tmp);
+        glf.FramebufferTexture2D(0x8CA9, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                 g_tex_name[t], 0);
+        glf.BindFramebuffer(0x8CA8 /* READ_FRAMEBUFFER */, g_fbo);
+        glf.BlitFramebuffer(0, 0, w * s, h * s, 0, 0, w, h,
+                            GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        glf.BindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+        glf.DeleteFramebuffers(1, &tmp);
+        return 1;
     }
     gl.ActiveTexture(GL_TEXTURE0);
     gl.BindTexture(GL_TEXTURE_2D, g_tex_name[t]);
@@ -2318,3 +2567,5 @@ void plat_gfx_tex_bind(plat_tex t)  /* was 0x0041A052, stage 0 only */
         uni_set(U_TEXTURED, 0.0f, 0.0f, 0.0f, 0.0f);
     }
 }
+
+#include "plat_gl_post.inc"

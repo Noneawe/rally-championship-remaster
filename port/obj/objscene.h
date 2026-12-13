@@ -151,6 +151,11 @@ typedef struct {
     int       mode;           /* OBJSINFO[model] + 0x20, or -1 when !have   */
     int       flat_lit;       /* OBJSINFO[model] + 0x1F != 0: light mode 1  */
     ro3_model m;
+    /* the remaster's: the model's radius about its origin, in the units
+     * obj_project scales its points to; worked out the first time it is
+     * needed (radius_ok) */
+    float     radius;
+    int       radius_ok;
     /* FUN_004256DA's harvest, plus the binding the original has no field for */
     uint16_t  texid[OBJ_TEXIDS_MAX];
     plat_tex  tex[OBJ_TEXIDS_MAX];
@@ -310,6 +315,7 @@ void objscene_set_texture(objscene *os, uint16_t id, plat_tex t);
 
 typedef struct {
     unsigned long records;          /* class-0xff records met               */
+    unsigned long records_tiny;     /* the remaster's: under obj_min_px     */
     unsigned long dropped_type;     /* type > 0x64  (0x0044FB0D)            */
     unsigned long dropped_anchor;   /* anchor index out of range (0x0044FB2F)*/
     unsigned long gated;            /* the [0x005BBFEC] debug set           */

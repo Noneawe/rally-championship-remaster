@@ -87,7 +87,16 @@
 #define STAGE_GRID_DWORDS 0x400
 #define STAGE_GRID_STRIDE 0x20
 #define STAGE_GRID_EMPTY  0x0fffffffu   /* `MOV EAX,0xfffffff` at 0x004528db */
-#define STAGE_RADIUS_MAX  15
+/* THE REMASTER'S: past R 15 the grid is (2R+1) square, stride 2R+1, up to
+ * R 48 (about 1.5 km).  R <= 15 keeps the original's 32 x 32, cell for cell,
+ * so the original's radii draw exactly what they did. */
+#define STAGE_RADIUS_ORIG_MAX 15
+#define STAGE_RADIUS_MAX  224   /* the whole of the widest stage (LEVEL73, 208 cells) */
+#define STAGE_GRID_STRIDE_MAX (2 * STAGE_RADIUS_MAX + 1)
+#define STAGE_GRID_CAP    (STAGE_GRID_STRIDE_MAX * STAGE_GRID_STRIDE_MAX)
+/* the stride a radius's grid has: 0x20 for the original's, 2R+1 past them */
+#define STAGE_GRID_STRIDE_FOR(r) \
+    ((r) <= STAGE_RADIUS_ORIG_MAX ? STAGE_GRID_STRIDE : 2 * (r) + 1)
 
 /* [0x005bd538], set by FUN_00437aa7 and CLAMPED TO >= 1 at 0x00437acd. */
 #define STAGE_RADIUS_DEFAULT 2          /* `MOV [0x005bd538],0x2` 0x00452750 */
@@ -128,7 +137,7 @@ typedef struct {
  * and nothing references 0x00983b30, so 4,096 is the extent the layout
  * implies rather than one the code asserts.  THE PORT CLAMPS; the original
  * would have walked into whatever follows. */
-#define STAGE_LIST_MAX 4096
+#define STAGE_LIST_MAX 131072  /* the remaster's: 4,096 overflows past R 15 */
 
 typedef struct {
     uint32_t key;
@@ -280,7 +289,7 @@ void stage_layer2_colour(unsigned mode, uint32_t argb0, unsigned weight,
 
 /* The ramp store [0x005E94E0] is 0x1000 bytes and the length is R * 256, so
  * the original is safe to R = 16 and has no guard.  STAGE_RADIUS_MAX is 15. */
-#define STAGE_FOG_STORE   0x1000
+#define STAGE_FOG_STORE   (STAGE_RADIUS_MAX * 256)  /* was 0x1000, R 16 */
 
 /* The noise map [0x009CAEE4], 4,208 bytes filled at 0x0041E3AE from a
  * FIXED-SEED LFSR - so it is the same map in every run of every build, and a
@@ -318,7 +327,12 @@ typedef struct {
  * no car, so it samples at the eye.  `ld` may be absent, which gives a ramp
  * of zeros and a black fog colour. */
 void stage_fog_build(stage_fog *f, const ld_file *ld, int have_ld,
-                     int32_t radius, int32_t eye_x, int32_t eye_z);
+                     int32_t radius, int32_t radius_orig,
+                     int32_t eye_x, int32_t eye_z);
+/* radius_orig, THE REMASTER'S: the level's own radius.  A farther radius
+ * stretches the ramp by radius / radius_orig, so its far edge is as fogged
+ * as the original's edge was and nothing beyond turns solid fog colour.
+ * radius_orig >= radius (or <= 0) is the original's ramp exactly. */
 
 /* FUN_0044C321 for one corner: 255 - ramp[clamp(fistp(view_z) >> 13)]. */
 unsigned stage_fog_byte(const stage_fog *f, float view_z);
@@ -352,6 +366,19 @@ typedef struct {
     float    near_z;            /* [0x0057b09c] = 4096.0f = 0.0625 world     */
 
     int32_t  radius;            /* [0x005bd538], clamped to 1..15            */
+
+    /* The remaster's, for a radius past the original's: a whole cell outside
+     * the view's horizontal wedge (with a margin) is not walked at all.
+     * 0 = the original walk, every cell in the grid. */
+    int      cell_cull;
+
+    /* The remaster's: build the polygons on every worker thread
+     * (plat_par_run), emit them here in order.  0 = the original's one loop. */
+    int      parallel;
+
+    /* The remaster's: an object record whose model would be smaller than
+     * this many pixels across is not drawn.  0 = every one, as the original. */
+    float    obj_min_px;
 
     /* [0x005f453c].  FUN_00452c90 rejects a polygon whose flags word
      * (pols+0x02) has any of these bits set - a per-frame draw mask.  Which
@@ -607,15 +634,16 @@ typedef struct {
     uint16_t     uv[LD_TEXSLOTS][4][2];
     plat_tex     tex[LD_TEXSLOTS];           /* 0 until stage_set_texture   */
 
-    int32_t      grid[STAGE_GRID_DWORDS];
+    int32_t      grid[STAGE_GRID_CAP];
     int32_t      grid_x, grid_z;             /* [0x005f1034] / [0x005f1038] */
     int          grid_valid;
     int32_t      grid_r;                     /* the radius `grid` is for */
+    int32_t      grid_stride;                /* STAGE_GRID_STRIDE_FOR(grid_r) */
     /* THE PORT'S: the grid the OTHER view left.  The mirror (R 2) and
      * the main view (R 9) alternate, and each one's miss swept the whole zube
      * array; a miss now looks here first.  `grid` stays what the last drawn
      * view left - snd_world_collect reads it. */
-    int32_t      prev_grid[STAGE_GRID_DWORDS];
+    int32_t      prev_grid[STAGE_GRID_CAP];
     int32_t      prev_x, prev_z, prev_r;
     int          prev_valid;
 

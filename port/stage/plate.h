@@ -84,16 +84,17 @@
 #define PLATE_MAX_W      PLATE_REQUEST_W
 #define PLATE_MAX_H      PLATE_REQUEST_H
 
-/* THE PORT'S: the largest side a graphics override may have - the HD
- * tier, twice the original's 256 (an "hd" override is exactly 2x its plate).  UHD (1024 and up) is a later tier whose
- * cap measures.  The staging buffer is sized for this, not for the
- * request: a shipped plate still decodes at most PLATE_REQUEST_W x _H. */
-#define PLATE_OVERRIDE_MAX 512u
+/* THE PORT'S: the largest side a graphics override may have - an "hd"
+ * override is exactly 2x or 4x its plate (4x: the UHD tier, 2026-12, the
+ * stage backdrops' panoramas), so 4 x 256.  The staging buffer is sized for
+ * this, not for the request: a shipped plate still decodes at most
+ * PLATE_REQUEST_W x _H. */
+#define PLATE_OVERRIDE_MAX 1024u
 #define PLATE_MAX_PIXELS (PLATE_OVERRIDE_MAX * PLATE_OVERRIDE_MAX)
 
 /* `CMP EBP,9 / JA -> fail` at 0x00404fac.  256 -> 1 is nine levels; an
- * override's 512 -> 1 is ten. */
-#define PLATE_MAX_LEVELS 10
+ * override's 512 -> 1 is ten, 1024 -> 1 eleven. */
+#define PLATE_MAX_LEVELS 11
 
 /* `plate.fallback` */
 #define PLATE_FALLBACK_NONE     0
@@ -112,7 +113,7 @@ typedef struct {
      * 1's trap in miniature. */
     int      fallback;
     /* THE PORT'S (/03): 1 for the shipped plate or a "default"-pack
-     * override, 2 for an "hd"-pack override - texels per shipped texel.  A
+     * override, 2 or 4 for an "hd"-pack override - texels per shipped texel.  A
      * caller that addresses texels by the shipped layout (the HUD's car
      * picture) multiplies by it.  `override` is non-zero when the pixels came
      * from an override PNG. */

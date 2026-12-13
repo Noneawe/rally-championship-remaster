@@ -1276,6 +1276,32 @@ void objscene_draw_record(objscene *os, const cdat_payload *cd,
 
     ral_obj_transform(&model, &mview, &place, ty->mode, cam);
 
+    /* the remaster's far-object cut: past the level's radius there are
+     * thousands of records a pixel or two across */
+    if (v->obj_min_px > 0.0f) {
+        float vz = mview.m[14], r, k;
+        if (!ty->radius_ok) {
+            size_t i;
+            double r2 = 0.0;
+            float sc = (brk == OBJ_BREAK_MODEL_UNITS) ? 1.0f
+                                                      : (float)RO3_FIXED_ONE;
+            for (i = 0; i < ty->m.npoints; i++) {
+                const ro3_vec *p = &ty->m.points[i];
+                double d = p->x * p->x + p->y * p->y + p->z * p->z;
+                if (d > r2) r2 = d;
+            }
+            ty->radius = (float)sqrt(r2) * sc;
+            ty->radius_ok = 1;
+        }
+        k = sqrtf(mview.m[0] * mview.m[0] + mview.m[1] * mview.m[1]
+                  + mview.m[2] * mview.m[2]);
+        r = ty->radius * k;
+        if (vz - r > v->near_z && 2.0f * r * v->focal / vz < v->obj_min_px) {
+            if (st) { st->records_tiny++; }
+            return;
+        }
+    }
+
     if (st) {
         st->placed++;
         if (ty->gated)     { st->placed_gated++;  }

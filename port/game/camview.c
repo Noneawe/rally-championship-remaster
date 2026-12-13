@@ -80,6 +80,32 @@ static void finish(stage_view *v, const ral_mat4 *rot, const int32_t eye[3],
                        * fishval * 256.0 * k->focal_k);
 }
 
+static freecam_state g_free;
+static int g_free_on;
+static int g_turned;
+static float g_game_m[16];
+
+int camview_game_view_m(float m[16])
+{
+    if (!g_turned) return 0;
+    memcpy(m, g_game_m, sizeof g_game_m);
+    return 1;
+}
+
+void camview_set_free(const freecam_state *s)
+{
+    g_free_on = s != NULL;
+    if (s) g_free = *s;
+}
+
+uint32_t camview_free_yaw32(void)
+{
+    double turns;
+    if (!g_free_on) return 0u;
+    turns = (double)g_free.yaw / 6.283185307179586;
+    return (uint32_t)(int64_t)llround(turns * 4294967296.0);
+}
+
 void camview_main(stage_view *v, int screen_w, int screen_h,
                   sim_camera *cam, const car_state *car,
                   const sim_camera_consts *k,
@@ -117,7 +143,32 @@ void camview_main(stage_view *v, int screen_w, int screen_h,
         mul_rot(&rot, k, 0, neg(cam->vpitch));
         mul_rot(&rot, k, 2, neg(cam->vroll));
     }
-    finish(v, &rot, cam->pos, screen_w, screen_h, cam->fishval, k, rot_out);
+    if (g_free_on && (g_free.yaw != 0.0f || g_free.pitch != 0.0f)) {
+        /* THE REMASTER'S free camera: outside about the car, inside about
+         * the eye; the sounds keep the game's rotation */
+        float eye[3], target[3];
+        int32_t ieye[3];
+        int i;
+        int interior = view == 2 || view == 3 || cam->interior;
+        /* the game's own view first: the sounds keep it (rot_out, and the
+         * world's sounds through camview_game_view_m) */
+        finish(v, &rot, cam->pos, screen_w, screen_h, cam->fishval, k, rot_out);
+        memcpy(g_game_m, v->m, sizeof g_game_m);
+        g_turned = 1;
+        /* the offset from the car in double: 16.16 positions pass 2^24 */
+        for (i = 0; i < 3; i++) {
+            eye[i] = (float)((double)cam->pos[i] - (double)car->pos[i]);
+            target[i] = 0.0f;
+        }
+        freecam_apply(&g_free, freecam_head_turn(interior, eye, target),
+                      target, eye, rot.m);
+        for (i = 0; i < 3; i++)
+            ieye[i] = (int32_t)((int64_t)car->pos[i] + llrintf(eye[i]));
+        finish(v, &rot, ieye, screen_w, screen_h, cam->fishval, k, NULL);
+    } else {
+        g_turned = 0;
+        finish(v, &rot, cam->pos, screen_w, screen_h, cam->fishval, k, rot_out);
+    }
     if (cam_yaw) *cam_yaw = (uint32_t)cam->yaw;              /* [0x005BA608] */
     if (cam_extra_yaw) *cam_extra_yaw = (uint32_t)cam->vyaw; /* [0x005BA614] */
 }

@@ -33,6 +33,7 @@ void     plat_glimpl_state_save(plat_gfx_saved *s);
 void     plat_glimpl_state_restore(const plat_gfx_saved *s);
 int      plat_glimpl_read_frame(unsigned char *rgba, int w, int h);
 int      plat_glimpl_clear_depth(void);
+void     plat_glimpl_post(const plat_post *p);
 plat_tex plat_glimpl_frame_tex_create(unsigned w, unsigned h);
 int      plat_glimpl_frame_copy(plat_tex t, int w, int h);
 plat_tex plat_glimpl_tex_create(unsigned w, unsigned h,
@@ -71,7 +72,7 @@ static unsigned short     g_tw[MAX_TEX], g_th[MAX_TEX];  /* sizes, for updates *
 static int                g_bgra = -1;
 
 enum { OP_WRAP = 1, OP_SET_STATE, OP_RESET_STATE, OP_DRAW, OP_DRAW_ENV,
-       OP_DRAW_INDEXED, OP_CULL, OP_INSET, OP_PILLAR, OP_SAVE, OP_RESTORE, OP_CLEAR_DEPTH,
+       OP_DRAW_INDEXED, OP_CULL, OP_INSET, OP_PILLAR, OP_SAVE, OP_RESTORE, OP_CLEAR_DEPTH, OP_POST,
        OP_FRAME_COPY, OP_TEX_DESTROY, OP_TEX_UPDATE, OP_TEX_UPDATE_BGRA,
        OP_TEX_SMOOTH, OP_TEX_BIND, OP_FRAME_BEGIN, OP_SCENE_BEGIN,
        OP_SCENE_END, OP_PRESENT, OP_CALL, OP_QUIT };
@@ -175,6 +176,7 @@ static void consume(const hdr *h)
     case OP_SAVE:    plat_glimpl_state_save(&g_slot[*(const uint32_t *)p]); break;
     case OP_RESTORE: plat_glimpl_state_restore(&g_slot[*(const uint32_t *)p]); break;
     case OP_CLEAR_DEPTH: plat_glimpl_clear_depth(); break;
+    case OP_POST: plat_glimpl_post((const plat_post *)p); break;
     case OP_FRAME_COPY: {
         const int *a = (const int *)p;
         plat_glimpl_frame_copy((plat_tex)a[0], a[1], a[2]);
@@ -391,6 +393,12 @@ int plat_gfx_pillar(int x, int w)
     if (!g_on) return plat_glimpl_pillar(x, w);
     { int *a = q_alloc(OP_PILLAR, 8); a[0] = x; a[1] = w; q_commit(a); }
     return 1;
+}
+
+void plat_gfx_post(const plat_post *p)
+{
+    if (!g_on) { plat_glimpl_post(p); return; }
+    { plat_post *a = q_alloc(OP_POST, (uint32_t)sizeof *a); *a = *p; q_commit(a); }
 }
 
 int plat_gfx_clear_depth(void)

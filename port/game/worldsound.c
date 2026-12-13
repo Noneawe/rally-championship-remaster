@@ -172,21 +172,22 @@ static void take(snd_world *w, int32_t *n, snd_world_item *list,
     (*n)++;
 }
 
-void snd_world_collect_grid(snd_world *w, const int32_t *grid, int32_t radius,
+void snd_world_collect_grid(snd_world *w, const int32_t *grid, int32_t stride,
+                            int32_t radius,
                             const cdat_payload *cd, const float view_m[16])
 {
     snd_world_item list[SND_WORLD_LIST];
     int32_t n = 0, row, col;
     /* 0x0045A38D: ECX = (R - 2) * 0x21, five cells, + 0x1C, five rows -
      * rows and columns R-2..R+2 of the stride-32 grid */
-    int32_t base = (radius - 2) * 0x21;
+    int32_t base = (radius - 2) * (stride + 1);
     for (row = 0; row < 5; row++) {
         for (col = 0; col < 5; col++) {
-            int32_t cell = base + row * 0x20 + col;
+            int32_t cell = base + row * stride + col;
             uint32_t z;
             int32_t z8[8], first, last, i;
             /* the port's bound: R < 2 would index before the grid */
-            if (cell < 0 || cell >= STAGE_GRID_DWORDS) continue;
+            if (cell < 0 || cell >= stride * stride) continue;
             z = (uint32_t)grid[cell];
             if (z >= STAGE_GRID_EMPTY) continue;         /* 0x0045A447 JAE  */
             if ((int32_t)z >= cd->nzube) continue;       /* the port's bound */
@@ -207,7 +208,8 @@ void snd_world_collect_grid(snd_world *w, const int32_t *grid, int32_t radius,
 void snd_world_collect(snd_world *w, const stage *st, int32_t radius,
                        const float view_m[16])
 {
-    snd_world_collect_grid(w, st->grid, radius, &st->cdat, view_m);
+    snd_world_collect_grid(w, st->grid, st->grid_stride, radius, &st->cdat,
+                           view_m);
 }
 
 /* ---- the audio thread's half ------------------------------------------ */
